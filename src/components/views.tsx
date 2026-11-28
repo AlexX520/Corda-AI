@@ -1,5 +1,7 @@
 'use client';
-import { useState } from 'react';
+import { Select } from './ui/select-menu';
+import { canOperate, isDesk } from '@/lib/roles';
+import { useEffect, useRef, useState } from 'react';
 import { formatInTimeZone } from 'date-fns-tz';
 import { eachDayOfInterval, parseISO, format } from 'date-fns';
 import type { AppState, RequestItem } from '@/lib/types';
@@ -21,39 +23,102 @@ import {
 import { Button } from './ui/button';
 import { Dialog } from './ui/dialog';
 import { AvailabilityForm } from './forms';
+import { HistoryTimeline } from './history';
+import { IssuerCalendar } from './issuer-calendar';
 import { Avatar, Badge, Empty, Field, fmt, names, Run } from './shared';
+const requestTabs = [
+  {
+    id: 'decide',
+    label: 'Needs decision',
+    statuses: ['Potential Match', 'Awaiting Banker Approval', 'Conflict', 'Alternative Slots Available'],
+  },
+  { id: 'waiting', label: 'Waiting on issuer', statuses: ['Awaiting Issuer Availability'] },
+  { id: 'confirmed', label: 'Confirmed', statuses: ['Confirmed'] },
+  { id: 'cancelled', label: 'Cancelled', statuses: ['Cancelled'] },
+  { id: 'all', label: 'All', statuses: [] as string[] },
+] as const;
+/** Who actually asked: the email's (original) sender when the request came from an email, else the salesperson. */
+export function requestedBy(r: RequestItem, data: AppState) {
+  const n = names(data);
+  const email = r.sourceEmailId ? data.emails.find((e) => e.id === r.sourceEmailId) : undefined;
+  if (!email) return n.user(r.salespersonId);
+  const address = (email.originalSender || email.sender).toLowerCase();
+  const who = email.originalSenderName || data.users.find((u) => u.email?.toLowerCase() === address)?.name || address;
+  const via = email.forwardedBy ? data.users.find((u) => u.email?.toLowerCase() === email.forwardedBy!.toLowerCase())?.name : null;
+  return via && via !== who ? `${who} (via ${via})` : who;
+}
+/** Plain-language status so nobody has to decode workflow states. */
+export function requestStatus(r: RequestItem, role: string) {
+  const sales = role === 'SALES';
+  // Sales asked for a time outside the issuer's availability on purpose ("Ask anyway").
+  if (!['Confirmed', 'Cancelled', 'Needs New Time'].includes(r.status) && /\nOutside .+ availability/.test(r.notes || ''))
+    return { tone: 'amber', text: 'Outside availability', hint: sales ? 'Desk to check with the issuer' : 'Ask the issuer first' };
+  switch (r.status) {
+    case 'Potential Match':
+      return { tone: 'green', text: 'Time is open', hint: sales ? 'Banker to confirm' : 'Ready to confirm' };
+    case 'Awaiting Banker Approval':
+      return { tone: 'green', text: 'Time is open', hint: sales ? 'Banker to confirm' : 'Ready to confirm' };
+    case 'Conflict':
+      return { tone: 'red', text: 'Time is taken', hint: r.alternatives.length ? `${r.alternatives.length} open times` : 'No open times' };
+    case 'Alternative Slots Available':
+      return { tone: 'amber', text: 'Pick another time', hint: `${r.alternatives.length} open times` };
+    case 'Awaiting Issuer Availability':
+      return { tone: 'blue', text: 'Waiting on issuer', hint: 'Availability not in yet' };
+    case 'Confirmed':
+      return { tone: 'green', text: 'Confirmed', hint: '' };
+    case 'Cancelled':
+      return { tone: '', text: 'Cancelled', hint: '' };
+    case 'Needs New Time':
+      return { tone: 'amber', text: 'Time doesn’t work', hint: sales ? 'Pick another time' : 'Waiting on sales' };
+    default:
+      return { tone: '', text: r.status, hint: '' };
+  }
+}
 export function RequestsView({
   data,
   conferenceId,
   search,
   run,
   onNew,
+  onOpen,
 }: {
   data: AppState;
   conferenceId: string;
   search: string;
   run: Run;
   onNew: () => void;
+  onOpen: (id: string) => void;
 }) {
-  const [selected, setSelected] = useState<string | null>(null),
-    [status, setStatus] = useState('All requests');
+  const sales = data.user.role === 'SALES';
+  const [tab, setTab] = useState<(typeof requestTabs)[number]['id']>(sales ? 'all' : 'decide');
   const n = names(data),
     c = data.conferences.find((c) => c.id === conferenceId)!;
-  const requests = data.requests.filter(
+  const base = data.requests.filter(
     (r) =>
       r.conferenceId === conferenceId &&
-      `${n.issuer(r.issuerId)} ${n.investor(r.investorId)} ${r.status}`
-        .toLowerCase()
-        .includes(search.toLowerCase()) &&
-      (status === 'All requests' || r.status === status),
+      `${n.issuer(r.issuerId)} ${n.investor(r.investorId)} ${r.status}`.toLowerCase().includes(search.toLowerCase()),
   );
-  const active = data.requests.find((r) => r.id === selected);
+  const inTab = (id: string, r: RequestItem) => {
+    const t = requestTabs.find((t) => t.id === id)!;
+    return !t.statuses.length || (t.statuses as readonly string[]).includes(r.status);
+  };
+  const requests = base.filter((r) => inTab(tab, r)).sort((x, y) => x.start.localeCompare(y.start));
+  const cta = (r: RequestItem) => {
+    if (sales || ['Confirmed', 'Cancelled'].includes(r.status)) return 'View';
+    if (['Conflict', 'Alternative Slots Available'].includes(r.status)) return 'Pick a time';
+    if (r.status === 'Awaiting Issuer Availability') return 'Email issuer';
+    return 'Confirm';
+  };
   return (
     <>
       <div className="page-heading">
         <div>
-          <h1>{data.user.role === 'SALES' ? 'Your meeting requests' : 'Meeting requests'}</h1>
-          <p>{requests.length} requests</p>
+          <h1>{sales ? 'Your meeting requests' : 'Meeting requests'}</h1>
+          <p>
+            {sales
+              ? 'Type one line and Corda finds the time. Your banker confirms with the issuer.'
+              : `${base.filter((r) => inTab('decide', r)).length} need your decision`}
+          </p>
         </div>
         <Button onClick={onNew}>
           <Plus size={16} />
@@ -61,109 +126,346 @@ export function RequestsView({
         </Button>
       </div>
       <div className="panel">
-        <div className="panel-toolbar">
-          <div className="tab-buttons">
-            <button className="active">
-              Requests <span>{requests.length}</span>
-            </button>
-          </div>
-          <select
-            className="compact-select"
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-          >
-            {[
-              'All requests',
-              'Potential Match',
-              'Alternative Slots Available',
-              'Awaiting Issuer Availability',
-              'Awaiting Banker Approval',
-              'Confirmed',
-              'Cancelled',
-              'Conflict',
-            ].map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
+        {sales && <QuickRequest data={data} conferenceId={conferenceId} run={run} />}
+        <div className="status-tabs" role="tablist" aria-label="Request status">
+          {requestTabs.map((t) => {
+            const count = base.filter((r) => inTab(t.id, r)).length;
+            return (
+              <button
+                key={t.id}
+                role="tab"
+                aria-selected={tab === t.id}
+                className={tab === t.id ? 'active' : ''}
+                onClick={() => setTab(t.id)}
+              >
+                {sales && t.id === 'decide' ? 'With banker' : t.label}
+                <span className={`tab-count ${t.id === 'decide' && count && !sales ? 'hot' : ''}`}>{count}</span>
+              </button>
+            );
+          })}
         </div>
         {requests.length ? (
           <div className="table-scroll">
             <table>
               <thead>
                 <tr>
-                  <th>Issuer / investor</th>
-                  <th>Preferred time</th>
+                  <th>Investor → issuer</th>
+                  <th>Requested time</th>
                   <th>Status</th>
-                  <th>Coverage banker</th>
+                  <th>Priority</th>
+                  <th>{sales ? 'Coverage banker' : 'Requested by'}</th>
                   <th />
                 </tr>
               </thead>
               <tbody>
-                {requests.map((r) => (
-                  <tr className="clickable" key={r.id} onClick={() => setSelected(r.id)}>
-                    <td>
-                      <div className="entity-cell">
-                        <Avatar
-                          name={n.issuer(r.issuerId)}
-                          color={data.issuers.find((i) => i.id === r.issuerId)?.color}
-                        />
-                        <div>
-                          <strong>{n.issuer(r.issuerId)}</strong>
-                          <small>{n.investor(r.investorId)}</small>
+                {requests.map((r) => {
+                  const st = requestStatus(r, data.user.role);
+                  return (
+                    <tr className="clickable" key={r.id} onClick={() => onOpen(r.id)}>
+                      <td>
+                        <div className="entity-cell">
+                          <Avatar
+                            name={n.issuer(r.issuerId)}
+                            color={data.issuers.find((i) => i.id === r.issuerId)?.color}
+                          />
+                          <div>
+                            <strong>{n.investor(r.investorId)}</strong>
+                            <small>with {n.issuer(r.issuerId)}</small>
+                          </div>
                         </div>
-                      </div>
-                    </td>
-                    <td>
-                      <strong>{fmt(r.start, c.timezone, 'EEE, MMM d')}</strong>
-                      <small>
-                        {fmt(r.start, c.timezone, 'h:mm a')} – {fmt(r.end, c.timezone, 'h:mm a')}
-                      </small>
-                    </td>
-                    <td>
-                      <Badge>{r.status}</Badge>
-                      {r.alternatives.length > 0 && r.status !== 'Potential Match' && (
-                        <small className="green-text">
-                          {r.alternatives.length} alternative slots
-                        </small>
-                      )}
-                    </td>
-                    <td>{n.user(r.bankerId)}</td>
-                    <td>
-                      <button
-                        aria-label={`Review ${n.issuer(r.issuerId)} request`}
-                        onClick={() => setSelected(r.id)}
-                      >
-                        <ChevronRight size={17} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td>
+                        <div className="req-when">
+                          <strong>{fmt(r.start, c.timezone, 'EEE, MMM d')}</strong>
+                          <small>
+                            {fmt(r.start, c.timezone, 'h:mm a')} – {fmt(r.end, c.timezone, 'h:mm a')}
+                          </small>
+                        </div>
+                      </td>
+                      <td>
+                        <span className={`req-status ${st.tone}`}>
+                          <i />
+                          <span>
+                            {st.text}
+                            {(r.reason || st.hint) && <small style={{ display: 'block' }}>{r.reason || st.hint}</small>}
+                          </span>
+                        </span>
+                      </td>
+                      <td>{r.priority !== 'Normal' ? <Badge tone={r.priority === 'Urgent' ? 'red' : 'amber'}>{r.priority}</Badge> : <small>Normal</small>}</td>
+                      <td>{sales ? n.user(r.bankerId) : requestedBy(r, data)}</td>
+                      <td>
+                        <div className="req-actions">
+                          <Button
+                            size="sm"
+                            variant={cta(r) === 'View' ? 'ghost' : cta(r) === 'Confirm' ? 'default' : 'outline'}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpen(r.id);
+                            }}
+                          >
+                            {cta(r)} <ChevronRight size={13} />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         ) : (
           <Empty
-            title="No requests here yet"
-            description="Submit a meeting request to check approved issuer availability."
+            title={tab === 'decide' ? 'No decisions waiting' : 'Nothing in this tab'}
+            description={
+              sales
+                ? 'Type a request above, e.g. “Ally Financial / Vanguard 2-3pm Tuesday”.'
+                : 'New requests from sales land in “Needs decision”.'
+            }
           />
         )}
         <div className="table-footer">
-          Availability is a potential match, not a confirmation.<span>{c.timezone}</span>
+          An open time is a match, not a confirmation, until the banker confirms.<span>{c.timezone}</span>
         </div>
       </div>
-      {active && (
-        <RequestDetail
-          key={active.id}
-          r={active}
-          data={data}
-          close={() => setSelected(null)}
-          run={run}
+    </>
+  );
+}
+type Proposal = { start: string; end: string; status: string; alternatives: { start: string; end: string }[] };
+type Parsed = {
+  parsed: {
+    issuerId: string | null;
+    issuerIds: string[];
+    investorId: string | null;
+    date: string | null;
+    windowStart: string | null;
+    windowEnd: string | null;
+    duration: number;
+    missing: string[];
+  };
+  proposal: Proposal | null;
+  options: {
+    issuerId: string;
+    proposal: Proposal | null;
+    /** The exact time typed, checked on its own; nearest open times when it does not work. */
+    asked: { start: string; end: string; free: boolean; reason: string; alternatives: { start: string; end: string }[] } | null;
+    duplicate: string | null;
+    searched: 'window' | 'day' | 'event';
+  }[];
+  /** Set when the day must be added or corrected before any time is offered. */
+  dayHint?: string | null;
+};
+/**
+ * One-line request entry for sales: "Ford Credit / PIMCO 2-3pm Tue", or a wish list
+ * "PIMCO wants Ford Credit, Ally and Discover Tuesday". One request per issuer goes to its banker;
+ * with no time given, Corda searches the whole day (or the whole event).
+ */
+export function QuickRequest({ data, conferenceId, run }: { data: AppState; conferenceId: string; run: Run }) {
+  const [text, setText] = useState(''),
+    [result, setResult] = useState<Parsed | null>(null),
+    [busy, setBusy] = useState(false),
+    [priority, setPriority] = useState<'Normal' | 'High'>('Normal'),
+    [sent, setSent] = useState<string[]>([]),
+    [error, setError] = useState('');
+  const n = names(data),
+    c = data.conferences.find((x) => x.id === conferenceId)!;
+  async function check() {
+    if (text.trim().length < 3) return;
+    setBusy(true);
+    setError('');
+    setSent([]);
+    try {
+      const r = await fetch('/api/commands', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'parseRequest', data: { text, conferenceId } }),
+      });
+      const out = await r.json();
+      if (!r.ok) throw new Error(out.error);
+      setResult(out.result);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not read that request');
+    } finally {
+      setBusy(false);
+    }
+  }
+  const sendable = (result?.options || []).filter((o) => o.proposal && (!o.asked || o.asked.free) && !sent.includes(o.issuerId));
+  const [outsideFor, setOutsideFor] = useState<string | null>(null);
+  const when = (iso: string) => fmt(iso, c.timezone, 'MMM d · h:mm a');
+  /** One request at a chosen time. The note says what was asked and why the time differs. */
+  async function sendAt(issuerId: string, slot: { start: string; end: string }, mode: 'asked' | 'alternative' | 'outside') {
+    if (!result?.parsed.investorId) return;
+    const o = result.options.find((x) => x.issuerId === issuerId)!;
+    const issuer = n.issuer(issuerId);
+    const notes =
+      mode === 'alternative' && o.asked
+        ? `Asked for ${when(o.asked.start)}; ${issuer} ${o.asked.reason || 'was not free'}. Sales picked ${when(slot.start)} instead.`
+        : mode === 'outside'
+          ? `${text}\nOutside ${issuer}'s availability (${issuer} ${o.asked?.reason || 'is not free'}): please ask ${issuer} whether they can make it.`
+          : text;
+    setBusy(true);
+    const ok = await run(
+      'request',
+      { conferenceId, issuerId, investorId: result.parsed.investorId, start: slot.start, end: slot.end, duration: result.parsed.duration, priority, notes },
+      mode === 'outside' ? `Sent to the coordinator, marked outside ${issuer}'s availability.` : `Request sent for ${when(slot.start)}.`,
+    );
+    setBusy(false);
+    setOutsideFor(null);
+    if (ok) {
+      setSent((s) => [...s, issuerId]);
+      if (result.options.length === 1) {
+        setText('');
+        setResult(null);
+      }
+    }
+  }
+  async function send(issuerIds: string[]) {
+    if (!result?.parsed.investorId) return;
+    setBusy(true);
+    const done: string[] = [];
+    for (const o of result.options.filter((x) => issuerIds.includes(x.issuerId) && x.proposal)) {
+      const ok = await run(
+        'request',
+        {
+          conferenceId,
+          issuerId: o.issuerId,
+          investorId: result.parsed.investorId,
+          start: o.proposal!.start,
+          end: o.proposal!.end,
+          duration: result.parsed.duration,
+          priority,
+          notes: text,
+        },
+        issuerIds.length > 1 ? `Requests sent to ${issuerIds.length} coverage bankers.` : 'Request sent to the coverage banker.',
+      );
+      if (ok) done.push(o.issuerId);
+    }
+    setSent((s) => [...s, ...done]);
+    setBusy(false);
+    if (done.length && done.length === (result.options.filter((o) => o.proposal).length)) {
+      setText('');
+      setResult(null);
+    }
+  }
+  const p = result?.parsed;
+  return (
+    <>
+      <form
+        className="quick-request"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void (sendable.length === 1 && result?.options.length === 1 ? send([sendable[0].issuerId]) : check());
+        }}
+      >
+        <Search size={15} color="#8a8a96" />
+        <input
+          aria-label="Describe the meeting in one line"
+          placeholder="e.g. PIMCO wants Ford Credit, Ally and Discover Tuesday · or Ally / Vanguard 2-3pm Tue"
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            setResult(null);
+          }}
         />
+        <Select aria-label="Priority" className="compact-select" value={priority} onChange={(e) => setPriority(e.target.value as 'Normal' | 'High')}>
+          <option>Normal</option>
+          <option>High</option>
+        </Select>
+        <Button size="sm" disabled={busy || text.trim().length < 3} type="submit">
+          {sendable.length === 1 && result?.options.length === 1 ? (
+            <>
+              <Send size={13} /> Send request
+            </>
+          ) : (
+            'Find a time'
+          )}
+        </Button>
+      </form>
+      {(result || error) && (
+        <div className="quick-preview" aria-live="polite">
+          {error && <span className="warn">{error}</span>}
+          {p && (
+            <>
+              <span>
+                Investor <b>{p.investorId ? n.investor(p.investorId) : '—'}</b> · {p.duration} min
+              </span>
+              {result!.dayHint && <span className="warn">{result!.dayHint}</span>}
+              {p.missing.filter((m) => m !== 'time' && m !== 'day').length > 0 && (
+                <span className="warn">Add: {p.missing.filter((m) => m !== 'time' && m !== 'day').join(', ')}</span>
+              )}
+              {result!.options.length > 0 && (
+                <ul className="wish-list">
+                  {result!.options.map((o) => (
+                    <li key={o.issuerId} className={o.asked && !o.asked.free ? 'busy' : ''}>
+                      <strong>{n.issuer(o.issuerId)}</strong>
+                      {o.asked ? (
+                        o.asked.free ? (
+                          <span>
+                            {when(o.asked.start)} <small className="ok">· free</small>
+                          </span>
+                        ) : (
+                          <span className="asked">
+                            <span className="warn">
+                              {when(o.asked.start)}: {n.issuer(o.issuerId)} {o.asked.reason || 'is not free'}
+                            </span>
+                            {!sent.includes(o.issuerId) && (
+                              <span className="alts">
+                                {o.asked.alternatives.length > 0 && <small>Open instead:</small>}
+                                {o.asked.alternatives.map((alt) => (
+                                  <button key={alt.start} type="button" className="alt" disabled={busy} onClick={() => sendAt(o.issuerId, alt, 'alternative')}>
+                                    {fmt(alt.start, c.timezone, 'MMM d · h:mm a')}
+                                  </button>
+                                ))}
+                                {outsideFor === o.issuerId ? (
+                                  <button type="button" className="alt outside confirm" disabled={busy} onClick={() => sendAt(o.issuerId, { start: o.asked!.start, end: o.asked!.end }, 'outside')}>
+                                    Send {fmt(o.asked.start, c.timezone, 'h:mm a')} anyway — outside availability
+                                  </button>
+                                ) : (
+                                  <button type="button" className="alt outside" disabled={busy} onClick={() => setOutsideFor(o.issuerId)}>
+                                    Ask for {fmt(o.asked.start, c.timezone, 'h:mm a')} anyway…
+                                  </button>
+                                )}
+                              </span>
+                            )}
+                          </span>
+                        )
+                      ) : o.proposal ? (
+                        <span>
+                          {fmt(o.proposal.start, c.timezone, 'MMM d · h:mm')}–{fmt(o.proposal.end, c.timezone, 'h:mm a')}
+                          {o.searched !== 'window' && <small> (first open time {o.searched === 'day' ? 'that day' : 'at the event'})</small>}
+                          {o.proposal.status !== 'Potential Match' && <small className="warn"> · {o.proposal.status.toLowerCase()}</small>}
+                        </span>
+                      ) : (
+                        <span className="warn">No open {p.duration}-minute time</span>
+                      )}
+                      {o.duplicate && <small className="warn dup">⚠ {o.duplicate}</small>}
+                      {sent.includes(o.issuerId) ? (
+                        <Badge tone="green">Sent</Badge>
+                      ) : (
+                        o.proposal &&
+                        (!o.asked || o.asked.free) &&
+                        result!.options.length > 1 && (
+                          <Button size="sm" variant="outline" disabled={busy} onClick={() => sendAt(o.issuerId, o.asked || o.proposal!, 'asked')}>
+                            Send
+                          </Button>
+                        )
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {sendable.length > 1 && (
+                <Button size="sm" disabled={busy} onClick={() => send(sendable.map((o) => o.issuerId))}>
+                  <Send size={13} /> Send {sendable.length} requests (one per issuer)
+                </Button>
+              )}
+            </>
+          )}
+        </div>
       )}
     </>
   );
 }
-function RequestDetail({
+export function RequestDetail({
   r,
   data,
   close,
@@ -196,7 +498,15 @@ function RequestDetail({
       description={`${c.name} · ${c.timezone}`}
     >
       <div className="form-grid">
-        <Badge>{r.status}</Badge>
+        {(() => {
+          const st = requestStatus(r, data.user.role);
+          return (
+            <div className="request-state">
+              <span className={`req-status ${st.tone}`}><i /><span>{st.text}</span></span>
+              {r.reason ? <p>{r.reason}</p> : st.hint ? <p className="muted">{st.hint}</p> : null}
+            </div>
+          );
+        })()}
         <div className="request-slot">
           <CalendarDays size={20} />
           <div>
@@ -214,7 +524,7 @@ function RequestDetail({
           </div>
           <div>
             <small className="muted">Requested by</small>
-            <p>{n.user(r.salespersonId)}</p>
+            <p>{requestedBy(r, data)}</p>
           </div>
         </div>
         {r.notes && <p className="notice">{r.notes}</p>}
@@ -223,7 +533,7 @@ function RequestDetail({
         )}
         {r.alternatives.length > 0 && (
           <div>
-            <h4 className="mini-title">Available alternatives</h4>
+            <h4 className="mini-title">Open {r.duration}-minute times{new Set(r.alternatives.map((s) => fmt(s.start, c.timezone, 'yyyy-MM-dd'))).size > 1 ? ' across days' : ''}</h4>
             <div className="alternative-list">
               {r.alternatives.map((s, i) => (
                 <button
@@ -245,7 +555,7 @@ function RequestDetail({
             </div>
           </div>
         )}
-        {data.user.role === 'BANKER' && !['Confirmed', 'Cancelled'].includes(r.status) && (
+        {canOperate(data.user) && !['Confirmed', 'Cancelled'].includes(r.status) && (
           <>
             <Field label="Meeting location">
               <input
@@ -279,7 +589,7 @@ function RequestDetail({
         )}
         <div className="divider-label">communication</div>
         <Field label="Draft purpose">
-          <select value={purpose} onChange={(e) => setPurpose(e.target.value)}>
+          <Select value={purpose} onChange={(e) => setPurpose(e.target.value)}>
             {[
               'Availability inquiry',
               'Alternative time proposal',
@@ -289,7 +599,7 @@ function RequestDetail({
             ].map((p) => (
               <option key={p}>{p}</option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Button
           disabled={busy}
@@ -310,6 +620,10 @@ function RequestDetail({
             Cancel this request
           </Button>
         )}
+        <details className="meeting-history">
+          <summary className="dc-label">History</summary>
+          <HistoryTimeline requestId={r.id} timezone={c.timezone} />
+        </details>
         <small className="muted">Last updated {fmt(r.updatedAt, c.timezone)}</small>
       </div>
     </Dialog>
@@ -321,12 +635,14 @@ export function AvailabilityView({
   search,
   run,
   onEmail,
+  onOpenMeeting,
 }: {
   data: AppState;
   conferenceId: string;
   search: string;
   run: Run;
   onEmail: (id: string) => void;
+  onOpenMeeting: (id: string) => void;
 }) {
   const [selected, setSelected] = useState(data.issuers[0].id),
     [editing, setEditing] = useState(false);
@@ -337,9 +653,6 @@ export function AvailabilityView({
   const av = data.availability.filter(
       (a) => a.conferenceId === conferenceId && a.issuerId === selected,
     ),
-    meetings = data.meetings.filter(
-      (m) => m.conferenceId === conferenceId && m.issuerId === selected && m.status !== 'Cancelled',
-    ),
     requests = data.requests.filter(
       (r) =>
         r.conferenceId === conferenceId &&
@@ -347,20 +660,18 @@ export function AvailabilityView({
         !['Cancelled', 'Confirmed'].includes(r.status),
     );
   const days = eachDayOfInterval({ start: parseISO(c.startDate), end: parseISO(c.endDate) });
-  const slots =
-    data.slots.find((s) => s.conferenceId === conferenceId && s.issuerId === selected)?.slots || [];
   return (
     <>
       <div className="page-heading">
         <div>
           <h1>Issuer availability</h1>
-          <p>{issuers.length} issuers</p>
+          <p>{format(days[0], 'MMM d')}–{format(days[days.length - 1], 'MMM d, yyyy')} · {c.name}</p>
         </div>
         <div className="availability-heading-actions">
-          <select value={selected} onChange={(event) => setSelected(event.target.value)} aria-label="Select issuer">
+          <Select value={selected} onChange={(event) => setSelected(event.target.value)} aria-label="Select issuer">
             {issuers.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
-          </select>
-          {data.user.role === 'BANKER' && (
+          </Select>
+          {canOperate(data.user) && (
             <Button onClick={() => setEditing(true)}><Plus size={16} />Manage</Button>
           )}
         </div>
@@ -376,7 +687,7 @@ export function AvailabilityView({
               </p>
             </div>
           </div>
-          <div className="legend">
+          <div className="issuer-cal-legend">
             <span>
               <i className="green-dot" />
               Available
@@ -391,78 +702,15 @@ export function AvailabilityView({
             </span>
           </div>
         </div>
-        <div className="availability-days">
-          {days.map((day) => {
-            const date = format(day, 'yyyy-MM-dd');
-            return (
-              <section key={date}>
-                <div className="day-heading">
-                  <strong>{format(day, 'EEEE')}</strong>
-                  <span>{format(day, 'MMM d')}</span>
-                </div>
-                <div className="day-content">
-                  {av
-                    .filter((a) => fmt(a.start, c.timezone, 'yyyy-MM-dd') === date)
-                    .map((a) => (
-                      <div
-                        key={a.id}
-                        className={`availability-window ${a.kind !== 'Available' ? 'hold' : ''}`}
-                      >
-                        <div>
-                          <strong>
-                            {fmt(a.start, c.timezone, 'h:mm a')} –{' '}
-                            {fmt(a.end, c.timezone, 'h:mm a')}
-                          </strong>
-                          <small>{a.kind === 'Available' ? 'Approved availability' : a.kind}</small>
-                        </div>
-                        {data.user.role === 'BANKER' && (
-                          <button
-                            title={a.kind === 'Hold' ? 'Release hold' : 'Remove window'}
-                            aria-label={`Remove ${a.kind} ${fmt(a.start, c.timezone)}`}
-                            onClick={() =>
-                              run('release', { id: a.id }, 'Window released; requests recalculated')
-                            }
-                          >
-                            <X size={13} />
-                          </button>
-                        )}
-                        {'sourceEmailId' in a &&
-                          typeof a.sourceEmailId === 'string' &&
-                          a.sourceEmailId && (
-                            <button
-                              className="source-link"
-                              onClick={() => onEmail(String(a.sourceEmailId))}
-                            >
-                              Source email ↗
-                            </button>
-                          )}
-                      </div>
-                    ))}
-                  {meetings
-                    .filter((m) => fmt(m.start, c.timezone, 'yyyy-MM-dd') === date)
-                    .map((m) => (
-                      <div className="meeting-window" key={m.id}>
-                        <strong>
-                          {fmt(m.start, c.timezone, 'h:mm a')} – {fmt(m.end, c.timezone, 'h:mm a')}
-                        </strong>
-                        <p>{n.investor(m.investorId)}</p>
-                        <span>
-                          {m.status} · {m.location || 'Location TBC'}
-                        </span>
-                      </div>
-                    ))}
-                  {!av.some((a) => fmt(a.start, c.timezone, 'yyyy-MM-dd') === date) && (
-                    <div className="day-empty">No approved availability</div>
-                  )}
-                  <div className="day-slot-count">
-                    {slots.filter((s) => fmt(s.start, c.timezone, 'yyyy-MM-dd') === date).length}{' '}
-                    available {c.slotMinutes}-minute slots
-                  </div>
-                </div>
-              </section>
-            );
-          })}
-        </div>
+        <IssuerCalendar data={data} conferenceId={conferenceId} issuerId={selected} dates={days.map(d => format(d, 'yyyy-MM-dd'))} onOpenMeeting={onOpenMeeting} />
+        {canOperate(data.user) && av.length > 0 && <details className="issuer-cal-records">
+          <summary>Recorded availability <span>{av.length} windows · view sources or remove</span></summary>
+          <div className="issuer-cal-record-list">{[...av].sort((a, b) => a.start.localeCompare(b.start)).map(a => <div className="issuer-cal-record" key={a.id}>
+            <div><strong>{fmt(a.start, c.timezone, 'EEE, MMM d · h:mm a')} – {fmt(a.end, c.timezone, 'h:mm a')}</strong><small>{a.kind === 'Available' ? 'Approved availability' : a.kind}</small></div>
+            <div>{'sourceEmailId' in a && typeof a.sourceEmailId === 'string' && a.sourceEmailId && <button className="text-button" onClick={() => onEmail(String(a.sourceEmailId))}>Source email ↗</button>}
+            <button className="text-button" aria-label={`Remove ${a.kind} ${fmt(a.start, c.timezone)}`} onClick={() => run('release', { id: a.id }, 'Window released; requests recalculated')}><X size={14} /> Remove</button></div>
+          </div>)}</div>
+        </details>}
         <div className="table-footer">
           Last updated:{' '}
           {av.length
@@ -496,17 +744,36 @@ export function PlannerView({
   data,
   conferenceId,
   search,
+  onOpenMeeting,
+  onNewMeeting,
+  run,
 }: {
   data: AppState;
   conferenceId: string;
   search: string;
+  onOpenMeeting: (id: string) => void;
+  onNewMeeting?: () => void;
+  run: Run;
 }) {
-  const [view, setView] = useState('calendar'),
+  const desk = isDesk(data.user.role);
+  // Seats proposed by an allocation run that is not approved yet: shown as "Pending".
+  const proposedRun = data.allocationRuns.find((r) => r.conferenceId === conferenceId && r.runStatus === 'Proposed');
+  const pendingSeats = (meetingId: string) => {
+    const p = proposedRun && data.allocationProposals.find((x) => x.allocationRunId === proposedRun.id && x.meetingId === meetingId && !x.stale);
+    if (!p) return { bankers: [] as string[], cube: '' };
+    const seated = data.coverageAssignments.filter((a) => a.meetingId === meetingId).map((a) => a.bankerId);
+    const hasRoom = data.cubeAssignments.some((a) => a.meetingId === meetingId);
+    return {
+      bankers: p.proposedBankerIds.filter((b) => !seated.includes(b)),
+      cube: !hasRoom && p.proposedCubeId ? data.meetingCubes.find((c) => c.id === p.proposedCubeId)?.name || '' : '',
+    };
+  };
+  const [view, setView] = useState('table'),
     [date, setDate] = useState(data.conferences.find((c) => c.id === conferenceId)!.startDate),
     [scope, setScope] = useState('master'),
     [audience, setAudience] = useState(''),
-    [recipient, setRecipient] = useState(''),
-    [selected, setSelected] = useState<string | null>(null);
+    [recipient, setRecipient] = useState('');
+  const setSelected = (id: string | null) => id && onOpenMeeting(id);
   const c = data.conferences.find((c) => c.id === conferenceId)!,
     n = names(data);
   const meetings = data.meetings.filter(
@@ -522,52 +789,79 @@ export function PlannerView({
         (scope === 'banker' && data.coverageAssignments.some((a) => a.meetingId === m.id && a.bankerId === audience)) ||
         (scope === 'cube' && data.cubeAssignments.some((a) => a.meetingId === m.id && a.cubeId === audience))),
   );
-  const active = meetings.find((m) => m.id === selected);
   const days = eachDayOfInterval({ start: parseISO(c.startDate), end: parseISO(c.endDate) });
   const exportUrl = `/api/export?conferenceId=${conferenceId}&scope=${scope}${audience ? `&id=${audience}` : ''}${recipient ? `&recipient=${encodeURIComponent(recipient)}` : ''}`;
   return (
     <>
       <div className="page-heading">
         <div>
-          <h1>Schedule</h1>
-          <p>{meetings.length} confirmed meetings</p>
+          <h1>All meetings</h1>
+          <p>
+            {meetings.length} confirmed meeting{meetings.length === 1 ? '' : 's'}
+          </p>
         </div>
         <div className="resource-actions">
+          {onNewMeeting && (
+            <Button variant="outline" onClick={onNewMeeting}>
+              <Plus size={16} />
+              New meeting
+            </Button>
+          )}
           <Button variant="outline" asChild><a href={`${exportUrl}&format=pdf`}><Download size={16} />Export PDF</a></Button>
           <Button asChild><a href={exportUrl}><Download size={16} />Export Excel</a></Button>
+          {scope !== 'master' && audience && (
+            <Button variant="ghost" onClick={() => run('exportMarkSent', { conferenceId, scope, audienceId: audience }, 'Marked as sent. The next export marks what changed since this one.')}>
+              Mark as sent
+            </Button>
+          )}
         </div>
       </div>
       <div className="panel">
         <div className="panel-toolbar planner-toolbar">
-          <div className="flex gap-2">
-            <select
-              className="compact-select"
-              value={scope}
-              onChange={(e) => {
-                setScope(e.target.value);
-                setAudience(
-                  e.target.value === 'issuer'
-                    ? data.issuers[0].id
-                    : e.target.value === 'investor'
-                      ? data.investors[0].id
-                      : e.target.value === 'banker'
-                        ? (data.user.role === 'BANKER' ? data.user.id : data.users.find((u) => u.role === 'BANKER')?.id) || ''
-                        : e.target.value === 'cube'
-                          ? data.meetingCubes.find((cube) => cube.conferenceId === conferenceId)?.id || ''
-                          : '',
-                );
-                setRecipient('');
-              }}
-            >
-              <option value="master">Master planner · internal</option>
-              {data.user.role === 'BANKER' && <option value="banker">Banker schedule</option>}
-              {data.user.role === 'BANKER' && <option value="cube">Meeting cube schedule</option>}
-              <option value="issuer">Issuer-specific planner</option>
-              <option value="investor">Investor-specific planner</option>
-            </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="seg" role="tablist" aria-label="Whose schedule">
+              {(
+                [
+                  ['master', 'Everyone'],
+                  ...(isDesk(data.user.role)
+                    ? ([
+                        ['banker', 'Banker'],
+                        ['cube', 'Meeting room'],
+                      ] as const)
+                    : []),
+                  ['issuer', 'Issuer'],
+                  ['investor', 'Investor'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  role="tab"
+                  aria-selected={scope === id}
+                  className={scope === id ? 'active' : ''}
+                  onClick={() => {
+                    setScope(id);
+                    setAudience(
+                      id === 'issuer'
+                        ? data.issuers[0].id
+                        : id === 'investor'
+                          ? data.investors[0].id
+                          : id === 'banker'
+                            ? (isDesk(data.user.role) ? data.user.id : data.users.find((u) => u.role === 'BANKER')?.id) || ''
+                            : id === 'cube'
+                              ? data.meetingCubes.find((cube) => cube.conferenceId === conferenceId)?.id || ''
+                              : '',
+                    );
+                    setRecipient('');
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             {scope !== 'master' && (
-              <select
+              <Select
                 className="compact-select"
+                aria-label="Show schedule for"
                 value={audience}
                 onChange={(e) => setAudience(e.target.value)}
               >
@@ -576,7 +870,7 @@ export function PlannerView({
                     {i.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             )}
           </div>
           <div className="view-toggle">
@@ -615,21 +909,32 @@ export function PlannerView({
                   <tr>
                     <th>Meeting</th>
                     <th>Date & time</th>
-                    <th>Primary banker</th>
-                    <th>Additional coverage</th>
-                    <th>Meeting cube</th>
+                    {desk ? (
+                      <>
+                        <th>Primary banker</th>
+                        <th>Additional coverage</th>
+                        <th>Room</th>
+                      </>
+                    ) : (
+                      <th>Location</th>
+                    )}
                     <th>Status</th>
                   </tr>
                 </thead>
                 <tbody>
                   {meetings.map((m) => {
-                    const coverage = data.coverageAssignments.filter((a) => a.meetingId === m.id);
+                    const assigned = data.coverageAssignments.filter((a) => a.meetingId === m.id);
+                    // Same source as the meeting drawer: coverage assignments, else the meeting's bankers.
+                    const coverage = assigned.length
+                      ? assigned
+                      : m.bankerIds.map((bankerId, i) => ({ meetingId: m.id, bankerId, coverageRole: i === 0 ? 'Primary' : 'Support' }));
                     const room = data.cubeAssignments.find((a) => a.meetingId === m.id);
                     const cube = data.meetingCubes.find((x) => x.id === room?.cubeId);
                     const requirement = data.coverageRequirements.find((r) => r.meetingId === m.id);
                     const warning = coverage.length < (requirement?.requiredBankerCount || 2) || (m.requiresCube && !room);
+                    const pend = pendingSeats(m.id);
                     return (
-                    <tr key={m.id} className="clickable" onClick={() => setSelected(m.id)}>
+                    <tr key={m.id} className={`clickable ${+new Date(m.end) <= +new Date(data.now) ? 'past' : ''}`} onClick={() => setSelected(m.id)}>
                       <td>
                         <strong>{n.issuer(m.issuerId)}</strong>
                         <small>{n.investor(m.investorId)}</small>
@@ -638,11 +943,15 @@ export function PlannerView({
                         {fmt(m.start, c.timezone)}
                         <small>to {fmt(m.end, c.timezone, 'h:mm a')}</small>
                       </td>
-                      <td>{coverage.filter((a) => a.coverageRole === 'Primary').map((a) => n.user(a.bankerId)).join(', ') || 'Unassigned'}</td>
+                      {desk ? (<>
+                      <td>{coverage.filter((a) => a.coverageRole === 'Primary').map((a) => n.user(a.bankerId)).join(', ') || (pend.bankers.length ? '' : 'Unassigned')}{pend.bankers.length > 0 && <small className="pending-seat">Pending: {pend.bankers.map(n.user).join(', ')}</small>}</td>
                       <td>{coverage.filter((a) => a.coverageRole !== 'Primary').map((a) => n.user(a.bankerId)).join(', ') || '—'}</td>
-                      <td>{cube?.name || m.location || 'Unassigned'}</td>
+                      <td>{cube?.name || m.location || (pend.cube ? '' : 'Unassigned')}{pend.cube && <small className="pending-seat">Pending: {pend.cube}</small>}</td>
+                      </>) : (
+                        <td>{m.location || cube?.location || 'To be confirmed'}</td>
+                      )}
                       <td>
-                        <Badge tone={warning ? 'amber' : 'green'}>{warning ? 'Needs resources' : m.status}</Badge>
+                        <Badge tone={warning && desk ? 'amber' : 'green'}>{warning && desk ? 'Needs resources' : m.status}</Badge>
                       </td>
                     </tr>
                   );})}
@@ -672,7 +981,10 @@ export function PlannerView({
                   className={date === format(d, 'yyyy-MM-dd') ? 'active' : ''}
                   onClick={() => setDate(format(d, 'yyyy-MM-dd'))}
                 >
-                  {format(d, 'EEE, MMM d')}
+                  {format(d, 'EEE, MMM d')}{' '}
+                  <small style={{ opacity: 0.7 }}>
+                    {meetings.filter((m) => fmt(m.start, c.timezone, 'yyyy-MM-dd') === format(d, 'yyyy-MM-dd')).length}
+                  </small>
                 </button>
               ))}
               <span>{c.timezone}</span>
@@ -709,7 +1021,7 @@ export function PlannerView({
                             <button
                               onClick={() => setSelected(m.id)}
                               key={m.id}
-                              className="calendar-event"
+                              className={`calendar-event ${+new Date(m.end) <= +new Date(data.now) ? 'past' : ''}`}
                               style={{ borderLeftColor: i.color, background: `${i.color}16` }}
                             >
                               <strong>{n.investor(m.investorId)}</strong>
@@ -718,6 +1030,11 @@ export function PlannerView({
                                 {fmt(m.end, c.timezone, 'h:mm a')}
                               </small>
                               <span>{m.location || 'Location TBC'}</span>
+                              {(pendingSeats(m.id).bankers.length > 0 || pendingSeats(m.id).cube) && (
+                                <em className="pending-seat">
+                                  Pending: {[...pendingSeats(m.id).bankers.map(n.user), pendingSeats(m.id).cube].filter(Boolean).join(', ')}
+                                </em>
+                              )}
                             </button>
                           ))}
                       </div>
@@ -735,37 +1052,6 @@ export function PlannerView({
           <span>Updates after every approved change</span>
         </div>
       </div>
-      {active && (
-        <Dialog
-          open
-          onOpenChange={(v) => !v && setSelected(null)}
-          title={`${n.issuer(active.issuerId)} × ${n.investor(active.investorId)}`}
-          description={`Meeting ${active.id}`}
-        >
-          <div className="form-grid">
-            <Badge>{active.status}</Badge>
-            <p>
-              {fmt(active.start, c.timezone)} – {fmt(active.end, c.timezone, 'h:mm a')}
-            </p>
-            <p>
-              {c.timezone} · {active.location || 'Location to be confirmed'}
-            </p>
-            <p>Bankers: {active.bankerIds.map(n.user).join(', ')}</p>
-            <div className="notice">
-              Approved recipients:{' '}
-              {active.approvedRecipients.join(', ') || 'Pending recipient review in Communications'}
-            </div>
-            <Button variant="outline" asChild>
-              <a
-                href={`/api/export?conferenceId=${conferenceId}&scope=meeting&id=${active.id}&format=ics`}
-              >
-                <Download size={15} />
-                Download calendar event
-              </a>
-            </Button>
-          </div>
-        </Dialog>
-      )}
     </>
   );
 }
@@ -788,23 +1074,30 @@ function BankerWeekCalendar({
   const days = eachDayOfInterval({ start: parseISO(conference.startDate), end: parseISO(conference.endDate) });
   const startHour = 9;
   const endHour = 18;
-  const slotHeight = 56;
+  const slotHeight = 64;
   const slots = Array.from({ length: (endHour - startHour) * 2 }, (_, index) => index);
+  const firstMinutes = meetings.length
+    ? Math.min(...meetings.map((m) => Number(fmt(m.start, conference.timezone, 'H')) * 60 + Number(fmt(m.start, conference.timezone, 'm'))))
+    : startHour * 60;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = Math.max(0, ((firstMinutes - startHour * 60) / 30) * slotHeight - 24);
+  }, [firstMinutes, bankerId]);
   const assignment = (meetingId: string) =>
     data.coverageAssignments.find((a) => a.meetingId === meetingId && a.bankerId === bankerId);
   return (
     <div className="banker-week">
       <div className="banker-week-summary">
         <div>
-          <Avatar name={n.user(bankerId)} color="#436b5e" />
+          <Avatar name={n.user(bankerId)} color="#29292e" />
           <div>
             <strong>{n.user(bankerId)}’s coverage schedule</strong>
-            <p>{meetings.length} approved meetings · {conference.timezone}</p>
+            <p>{meetings.length} approved meeting{meetings.length === 1 ? '' : 's'} · {conference.timezone}</p>
           </div>
         </div>
         <span><i className="green-dot" />Approved coverage only</span>
       </div>
-      <div className="banker-week-scroll">
+      <div className="banker-week-scroll" ref={scrollRef}>
         <div className="banker-week-grid" style={{ gridTemplateColumns: `72px repeat(${days.length}, minmax(250px, 1fr))` }}>
           <div className="banker-week-corner">TIME</div>
           {days.map((day) => {
@@ -824,15 +1117,14 @@ function BankerWeekCalendar({
                 const startMinutes = Number(fmt(meeting.start, conference.timezone, 'H')) * 60 + Number(fmt(meeting.start, conference.timezone, 'm'));
                 const endMinutes = Number(fmt(meeting.end, conference.timezone, 'H')) * 60 + Number(fmt(meeting.end, conference.timezone, 'm'));
                 const top = ((startMinutes - startHour * 60) / 30) * slotHeight;
-                const height = Math.max(((endMinutes - startMinutes) / 30) * slotHeight - 5, 50);
+                const height = Math.max(((endMinutes - startMinutes) / 30) * slotHeight - 5, 44);
                 const issuer = data.issuers.find((i) => i.id === meeting.issuerId)!;
                 const room = data.cubeAssignments.find((a) => a.meetingId === meeting.id);
                 const cube = data.meetingCubes.find((x) => x.id === room?.cubeId);
                 const role = assignment(meeting.id)?.coverageRole || 'Coverage';
-                return <button key={meeting.id} className="banker-calendar-event" style={{ top: Math.max(top, 0), height, borderLeftColor: issuer.color, background: `${issuer.color}14` }} onClick={() => onSelect(meeting.id)}>
-                  <div><strong>{n.issuer(meeting.issuerId)}</strong><Badge tone={role === 'Primary' ? 'green' : 'gray'}>{role}</Badge></div>
-                  <p>{n.investor(meeting.investorId)}</p>
-                  <small>{fmt(meeting.start, conference.timezone, 'h:mm')}–{fmt(meeting.end, conference.timezone, 'h:mm a')} · {cube?.name || meeting.location || 'Location TBC'}</small>
+                return <button key={meeting.id} title={`${n.issuer(meeting.issuerId)} × ${n.investor(meeting.investorId)} · ${cube?.name || meeting.location || 'Room TBC'}`} className={`banker-calendar-event ${height < 56 ? 'short' : ''}`} style={{ top: Math.max(top, 0), height, borderLeftColor: issuer.color, background: `${issuer.color}14` }} onClick={() => onSelect(meeting.id)}>
+                  <small>{fmt(meeting.start, conference.timezone, 'h:mm')}–{fmt(meeting.end, conference.timezone, 'h:mm a')} · {cube?.name || meeting.location || 'Room TBC'}</small>
+                  <div><strong>{n.issuer(meeting.issuerId)} <span style={{ fontWeight: 400, color: '#595963' }}>× {n.investor(meeting.investorId)}</span></strong><Badge tone={role === 'Primary' ? 'green' : 'gray'}>{role}</Badge></div>
                 </button>;
               })}
             </div>;

@@ -1,4 +1,6 @@
 'use client';
+import { DaySelect, Select, TimeSelect } from './ui/select-menu';
+import { isDesk } from '@/lib/roles';
 import { useState } from 'react';
 import { addMinutes } from 'date-fns';
 import { conferenceTime } from '@/lib/scheduling';
@@ -21,17 +23,25 @@ export function RequestForm({
   run: Run;
 }) {
   const [conference, setConference] = useState(conferenceId),
-    [issuer, setIssuer] = useState(data.issuers[0].id),
-    [investor, setInvestor] = useState(data.investors[0].id),
+    [issuer, setIssuer] = useState(''),
+    [investor, setInvestor] = useState(''),
     [date, setDate] = useState(data.conferences.find((c) => c.id === conferenceId)!.startDate),
     [time, setTime] = useState('15:00'),
     [duration, setDuration] = useState(30),
     [priority, setPriority] = useState('Normal'),
     [notes, setNotes] = useState(''),
     [alternatives, setAlternatives] = useState(''),
+    [attendees, setAttendees] = useState(''),
+    [requester, setRequester] = useState(data.user.id),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const c = data.conferences.find((x) => x.id === conference)!;
+  const isBanker = isDesk(data.user.role);
+  const issuers = [...data.issuers].sort((a, b) => a.name.localeCompare(b.name));
+  // An investor that shares a name with an issuer (e.g. an issuer's investing arm) is labelled as such.
+  const investors = [...data.investors].sort((a, b) => a.name.localeCompare(b.name));
+  const investorLabel = (name: string) =>
+    data.issuers.some((i) => i.name === name) ? `${name} (investing arm)` : name;
   return (
     <Dialog
       open={open}
@@ -59,6 +69,8 @@ export function RequestForm({
                   duration,
                   priority,
                   notes,
+                  ...(attendees ? { attendees: Math.max(1, Math.round(+attendees)) } : {}),
+                  ...(requester !== data.user.id ? { salespersonId: requester } : {}),
                   alternativeDates: alternatives
                     .split(',')
                     .map((x) => x.trim())
@@ -76,7 +88,7 @@ export function RequestForm({
         }}
       >
         <Field label="Conference">
-          <select
+          <Select
             value={conference}
             onChange={(e) => {
               setConference(e.target.value);
@@ -88,61 +100,59 @@ export function RequestForm({
                 {c.name}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <div className="two-cols">
-          <Field label="Issuer">
-            <select value={issuer} onChange={(e) => setIssuer(e.target.value)}>
-              {data.issuers.map((i) => (
+          <Field label="Issuer (company presenting)">
+            <Select required value={issuer} onChange={(e) => setIssuer(e.target.value)}>
+              <option value="">— Pick the issuer —</option>
+              {issuers.map((i) => (
                 <option key={i.id} value={i.id}>
                   {i.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
-          <Field label="Investor">
-            <select value={investor} onChange={(e) => setInvestor(e.target.value)}>
-              {data.investors.map((i) => (
+          <Field label="Investor (account asking to meet)">
+            <Select required value={investor} onChange={(e) => setInvestor(e.target.value)}>
+              <option value="">— Pick the investor —</option>
+              {investors.map((i) => (
                 <option key={i.id} value={i.id}>
-                  {i.name}
+                  {investorLabel(i.name)}
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
         </div>
         <div className="two-cols">
           <Field label="Preferred date">
-            <input
-              type="date"
-              required
-              min={c.startDate}
-              max={c.endDate}
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-            />
+            <DaySelect required startDate={c.startDate} endDate={c.endDate} value={date} onChange={setDate} ariaLabel="Preferred date" />
           </Field>
           <Field label="Start time" hint={c.timezone}>
-            <input type="time" required value={time} onChange={(e) => setTime(e.target.value)} />
+            <TimeSelect required value={time} onChange={setTime} ariaLabel="Start time" />
           </Field>
         </div>
         <div className="two-cols">
           <Field label="Duration">
-            <select value={duration} onChange={(e) => setDuration(+e.target.value)}>
+            <Select value={duration} onChange={(e) => setDuration(+e.target.value)}>
               {[15, 30, 45, 60, 90].map((d) => (
                 <option key={d} value={d}>
                   {d} minutes
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
           <Field label="Priority">
-            <select value={priority} onChange={(e) => setPriority(e.target.value)}>
+            <Select value={priority} onChange={(e) => setPriority(e.target.value)}>
               {['Normal', 'High', 'Urgent'].map((x) => (
                 <option key={x}>{x}</option>
               ))}
-            </select>
+            </Select>
           </Field>
         </div>
+        <Field label="Attendees (investor side)" hint="Optional · used to pick a room that fits">
+          <input type="number" min={1} max={500} value={attendees} onChange={(e) => setAttendees(e.target.value)} placeholder="e.g. 3" />
+        </Field>
         <Field label="Alternative preferred dates" hint="Optional · comma-separated dates">
           <input
             placeholder="2026-10-20, 2026-10-21"
@@ -158,12 +168,31 @@ export function RequestForm({
             onChange={(e) => setNotes(e.target.value)}
           />
         </Field>
+        {isBanker ? (
+          <Field label="Requested by" hint="The salesperson who owns the client relationship, or you.">
+            <Select value={requester} onChange={(e) => setRequester(e.target.value)}>
+              <option value={data.user.id}>{data.user.name} (banker)</option>
+              {data.users
+                .filter((u) => u.role === 'SALES')
+                .map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} (sales)
+                  </option>
+                ))}
+            </Select>
+          </Field>
+        ) : null}
         <div className="notice">
-          Requesting salesperson: <strong>{data.user.name}</strong>
-          <br />
-          Assigned banker:{' '}
-          {data.users.find((u) => u.id === data.issuers.find((i) => i.id === issuer)?.ownerId)
-            ?.name || 'Unassigned queue'}
+          {!isBanker && (
+            <>
+              Requested by: <strong>{data.user.name}</strong>
+              <br />
+            </>
+          )}
+          Coverage banker:{' '}
+          {issuer
+            ? data.users.find((u) => u.id === data.issuers.find((i) => i.id === issuer)?.ownerId)?.name || 'Unassigned queue'
+            : 'Pick an issuer'}
         </div>
         {error && <p className="error">{error}</p>}
         <Button disabled={busy} type="submit">
@@ -178,11 +207,13 @@ export function EmailForm({
   close,
   run,
   reload,
+  onAnalyzed,
 }: {
   open: boolean;
   close: () => void;
   run: Run;
   reload: () => Promise<void>;
+  onAnalyzed?: (emailId: string) => void;
 }) {
   const [subject, setSubject] = useState('ABS East 2026 — Bayview availability'),
     [sender, setSender] = useState('ir@bayview.example'),
@@ -238,6 +269,7 @@ export function EmailForm({
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
+          let created: string | null = null;
           try {
             if (
               await run(
@@ -257,10 +289,15 @@ export function EmailForm({
                   subject,
                   body,
                 },
-                'Email analyzed. Proposed changes are ready for review.',
+                (r: unknown) => {
+                  created = (r as { id?: string } | null)?.id || null;
+                  return 'Email analyzed. Proposed changes are ready for review.';
+                },
               )
-            )
+            ) {
               close();
+              if (created && onAnalyzed) onAnalyzed(created);
+            }
           } finally {
             setBusy(false);
           }
@@ -399,46 +436,40 @@ export function AvailabilityForm({
         }}
       >
         <Field label="Issuer">
-          <select value={issuer} onChange={(e) => setIssuer(e.target.value)}>
+          <Select value={issuer} onChange={(e) => setIssuer(e.target.value)}>
             {data.issuers.map((i) => (
               <option key={i.id} value={i.id}>
                 {i.name}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <div className="two-cols">
           <Field label="Operation">
-            <select value={operation} onChange={(e) => setOperation(e.target.value)}>
-              <option value="add">Add availability / block / hold</option>
+            <Select value={operation} onChange={(e) => setOperation(e.target.value)}>
+              <option value="add">Add (extends overlapping windows)</option>
+              <option value="narrow">Narrow this day to this window</option>
               <option value="remove">Remove availability in interval</option>
               <option value="replace">Replace all approved availability</option>
-            </select>
+            </Select>
           </Field>
           <Field label="Type">
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>
+            <Select value={kind} onChange={(e) => setKind(e.target.value)}>
               {['Available', 'Blocked', 'Hold'].map((x) => (
                 <option key={x}>{x}</option>
               ))}
-            </select>
+            </Select>
           </Field>
         </div>
         <Field label="Date">
-          <input
-            type="date"
-            required
-            min={c.startDate}
-            max={c.endDate}
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-          />
+          <DaySelect required startDate={c.startDate} endDate={c.endDate} value={date} onChange={setDate} ariaLabel="Date" />
         </Field>
         <div className="two-cols">
           <Field label="From">
-            <input type="time" required value={start} onChange={(e) => setStart(e.target.value)} />
+            <TimeSelect required value={start} onChange={setStart} ariaLabel="From" />
           </Field>
           <Field label="Until">
-            <input type="time" required value={end} onChange={(e) => setEnd(e.target.value)} />
+            <TimeSelect required value={end} onChange={setEnd} ariaLabel="Until" />
           </Field>
         </div>
         {operation === 'replace' && (

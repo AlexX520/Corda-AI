@@ -13,6 +13,10 @@ npm install
 cp .env.example .env
 ```
 
+### Windows: one double-click
+
+Double-click `start-windows.bat`. It installs packages on the first run, starts the embedded database in a second window, applies migrations and seed data, and opens http://localhost:3000. Keep both windows open. If the system drive is nearly full, put the project on another drive before the first run (the install needs about 2 GB).
+
 ### Option A — Docker PostgreSQL (recommended)
 
 ```bash
@@ -38,7 +42,7 @@ npm run setup
 npm run dev
 ```
 
-Open **http://127.0.0.1:3000**. In demo mode the app opens as Alex Morgan. Use the profile selector at the bottom of the sidebar to switch identity. The first build may take a few seconds. Stop the development server before running `npm run build`; both use `.next`.
+Open **http://localhost:3000** (use `localhost` rather than `127.0.0.1` if you connect Outlook, so the sign-in returns to the same address). In demo mode the app opens as Alex Morgan. Use the profile selector at the bottom of the sidebar to switch identity. The first build may take a few seconds. Stop the development server before running `npm run build`; both use `.next`.
 
 For an optimized build:
 
@@ -63,14 +67,50 @@ Seed: ABS East 2026 (October 19–21, America/New_York), a second conference in 
 
 ## Try the full workflow
 
-1. **Action Queue → Email reviews → Bayview updated availability.** Monday 3–5 PM is extracted. Tuesday morning stays unresolved. The PIMCO 3–3:30 PM booking is shown separately and preserved. Approving without resolving uncertainty fails. Request clarification to prepare a local draft without changing availability.
+0. **Overview.** Each number card opens the list behind it. The agenda has a tab per conference day.
+1. **Action Queue → Email reviews → Bayview updated availability.** Tabs (Needs review / Waiting on reply / Done) and type chips replace the dropdown filters; each row shows the AI's proposed change. Opening an email slides in a side panel with *now → after you approve*. Monday 3–5 PM is extracted. Tuesday morning stays unresolved. The PIMCO 3–3:30 PM booking is shown separately and preserved. Approving without resolving uncertainty fails. Request clarification to prepare a local draft without changing availability.
 2. **Action Queue → Email reviews → Athene Tuesday availability.** Review and approve the explicit window. The change persists; available slots and affected requests recalculate.
-3. **Sales profile → Request tracker → Bayview / Ford Credit.** The requested time conflicts with PIMCO. Choose a computed alternative. The request becomes _Awaiting Banker Approval_, never _Confirmed_ automatically.
-4. **Banker profile → Meeting requests.** Review the new time, enter a room, attest issuer consent, and confirm. A meeting is created, the planner updates, and a confirmation draft is prepared atomically.
-5. **Action Queue → Drafts.** Review suggested contacts, deliberately select recipients, edit the draft, inspect the meeting-only attachment, and approve simulated delivery. Historical participants are never automatically included. Nothing is sent externally.
+3. **Sales profile → Request tracker.** Type one line, e.g. `Ally Financial / Vanguard 2-3pm Tuesday`, press **Find a time**, then **Send request**. Or open **Bayview / Ford Credit**: The requested time conflicts with PIMCO. Choose a computed alternative. The request becomes _Awaiting Banker Approval_, never _Confirmed_ automatically.
+4. **Banker profile → Meeting requests.** Status tabs with counts; each row has its next step (**Confirm** or **Pick a time**) and opens a side panel. Review the new time, enter a room, attest issuer consent, and confirm. A meeting is created, the planner updates, and a confirmation draft is prepared atomically.
+5. **Action Queue → Drafts.** Review suggested contacts, deliberately select recipients, edit the draft, inspect the meeting-only attachment, and send it (**Send via Outlook** when connected, simulated otherwise). Historical participants are never automatically included. Nothing is sent externally.
 6. **Schedule & allocation → Coverage & resources.** Submit issuer preferences and banker availability, run the deterministic allocator, review exceptions, edit incomplete assignments, and approve valid banker/cube allocations. Locked assignments survive later optimization runs.
 7. **Schedule & allocation → Schedules.** Switch calendar/table views and filter by banker, issuer, investor, or meeting cube. Banker schedules use an Outlook-style conference week. Download role-authorized Excel or PDF schedules. Meeting details also offer `.ics` calendar downloads.
 8. **Audit trail.** Inspect before/after state for approved changes, allocation runs, and simulated deliveries.
+
+## Hosted demo
+
+### Vercel + Neon (free, always on)
+
+1. Vercel → **Add New → Project** → import this repository. Set the production branch to `v3` if it is not the default.
+2. In the project, **Storage → Create → Neon (Postgres)** and connect it. Vercel adds `DATABASE_URL` and `DATABASE_URL_UNPOOLED` automatically.
+3. **Settings → Environment Variables**: `DEMO_MODE=true`, `MS_CLIENT_ID=<Azure app ID>`, `MS_TENANT=common`, `ACCESS_CODE=<demo password>`, optionally `LLM_API_KEY`. Redeploy.
+4. Azure app → **Authentication** → add `https://<project>.vercel.app/api/outlook/callback` under *Mobile and desktop applications*.
+
+The build (`vercel.json`) runs migrations and the seed. No `SESSION_SECRET` is needed on Vercel; it is derived from the database URL. Neon's free database pauses after 5 idle minutes and wakes on the next request; data does not expire.
+
+### Render (alternative)
+
+`render.yaml` deploys the app and a Postgres database: **New → Blueprint** → this repository, fill in `ACCESS_CODE`, `MS_CLIENT_ID`, optional `LLM_API_KEY`, then add `https://<service>.onrender.com/api/outlook/callback` in Azure. The free plan sleeps after 15 idle minutes and its database expires after 30 days; the Starter plan stays on.
+
+### Either way
+
+Share the link and the access code. The browser asks for it once (any user name, the code as password). The Outlook connection belongs to the demo profile that connected it, so share the link only with people who may see that inbox. Work or school Microsoft accounts from other organizations may need their admin to approve the app; personal Outlook.com accounts work directly.
+
+## Connect Outlook
+
+Corda reads a mailbox through Microsoft Graph with delegated sign-in: the banker signs in once; while the workspace is open Corda pulls new Inbox mail every 2 minutes (or on **Sync Outlook**) and sends only the drafts the banker approves. Mail that has nothing to do with a conference is skipped and never stored.
+
+One-time setup (about 5 minutes) for a personal Outlook.com account:
+
+1. Go to portal.azure.com → Microsoft Entra ID → App registrations → New registration. (Microsoft no longer lets a personal account register apps without a directory; if you see "creating applications outside of a directory has been deprecated", start the free Azure sign-up from that page first. It creates a Default Directory.)
+2. Name: Corda AI. Supported account types: **Personal Microsoft accounts only** (or "any organizational directory and personal accounts").
+3. Redirect URI: platform **Public client/native (mobile & desktop)**, `http://localhost:3000/api/outlook/callback`.
+4. API permissions → Microsoft Graph → Delegated: `User.Read`, `Mail.Read`, `Mail.Send`, `offline_access`.
+5. In `.env` set `MS_CLIENT_ID` to the Application (client) ID and `MS_TENANT=consumers`, restart `npm run dev`, then click **Connect Outlook** at the bottom of the sidebar.
+
+No client secret is needed: sign-in uses PKCE as a public client. If you prefer a confidential web app, register the redirect URI under **Web** instead and also set `MS_CLIENT_SECRET`.
+
+For a company Microsoft 365 mailbox, set `MS_TENANT` to the tenant ID and have the tenant admin approve the app; no code changes.
 
 ## Implemented capabilities
 
@@ -111,8 +151,14 @@ See `.env.example` for all variables.
 | `LLM_API_KEY`    | Empty means deterministic mock mode                                                |
 | `LLM_BASE_URL`   | OpenAI-compatible `/v1` endpoint                                                   |
 | `LLM_MODEL`      | Model name for extraction and optional request draft generation                    |
+| `MS_CLIENT_ID`   | Azure app (client) ID for the Outlook connection; empty = simulated mail           |
+| `MS_CLIENT_SECRET` | Optional. Only for a Web-platform (confidential) registration                   |
+| `MS_TENANT`      | `consumers` for Outlook.com, or a Microsoft 365 tenant ID                          |
+| `MS_REDIRECT_URI` | Optional; defaults to `$RENDER_EXTERNAL_URL/api/outlook/callback` on Render, else `http://localhost:3000/api/outlook/callback` |
+| `ACCESS_CODE`    | Optional; when set, every page asks for this code (use it on a hosted demo)        |
+| `INTERNAL_DOMAINS` | Comma-separated bank email domains (default `conferenceos.demo`). Used for sender verification and the outbound recipient allowlist |
 
-No LLM calls occur without a key. With a key, only newly ingested email content and known conference/entity context are sent to the configured provider. Invalid JSON, unknown associations, and fabricated evidence are rejected. Provider errors leave ingestion uncommitted so it can be retried. Generated drafts always require review. The mock parser intentionally supports explicit English weekday/AM-PM ranges; unsupported phrasing is flagged for manual review, not guessed.
+No LLM calls occur without a key. With a key, only newly ingested email content and known conference/entity context are sent to the configured provider. Invalid JSON, unknown associations, and fabricated evidence are rejected. If the provider fails or its answer is rejected, the email is read with the built-in parser instead and the review card says so, so no Outlook message is lost. Reasoning models (o-series, gpt-5) work too; Corda omits the temperature setting for them. Generated drafts always require review. The built-in parser splits an email into its asks (numbered/bulleted items, else sentences that each carry their own operation), reads explicit weekdays/dates, AM/PM times and ranges, and converts stated time zones (ET/CT/PT/UK) to the conference zone; vague phrasing ("after lunch", "~4ish") is quoted back for a question, never guessed. See `docs/CHANGELOG-v4.md`.
 
 ## Architecture
 

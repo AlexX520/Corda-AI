@@ -1,3 +1,5 @@
+import { assertRoomBooking } from './room-booking';
+import { canManageRooms, isDesk } from './roles';
 import { Prisma, User } from '@prisma/client';
 import { z } from 'zod';
 import { db } from './db';
@@ -12,6 +14,9 @@ import {
   validateApprovedAllocations,
 } from './allocation';
 import { overlaps } from './scheduling';
+import { formatInTimeZone } from 'date-fns-tz';
+import { now } from './clock';
+import { preferenceLimitError } from './preference-limits';
 
 type Tx = Prisma.TransactionClient;
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
@@ -37,19 +42,52 @@ async function audit(
   });
 }
 
+/** Replace banker, meeting and cube ids in messages with names people recognise. */
+async function humanizer(tx: Tx | typeof db, conferenceId: string) {
+  const [users, meetings, cubes, issuers, investors, conference] = await Promise.all([
+    tx.user.findMany(),
+    tx.meeting.findMany({ where: { conferenceId } }),
+    tx.meetingCube.findMany({ where: { conferenceId } }),
+    tx.issuer.findMany(),
+    tx.investor.findMany(),
+    tx.conference.findUniqueOrThrow({ where: { id: conferenceId } }),
+  ]);
+  const label = new Map<string, string>();
+  for (const u of users) label.set(u.id, u.name);
+  for (const c of cubes) label.set(c.id, c.name);
+  for (const m of meetings)
+    label.set(
+      m.id,
+      `${issuers.find((i) => i.id === m.issuerId)?.name} × ${investors.find((i) => i.id === m.investorId)?.name} at ${formatInTimeZone(m.start, conference.timezone, 'EEE h:mm a')}`,
+    );
+  const ids = [...label.keys()].sort((a, b) => b.length - a.length);
+  const re = ids.length ? new RegExp(`\\b(${ids.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`, 'g') : null;
+  return (text: string) => (re ? text.replace(re, (m) => label.get(m) || m) : text);
+}
+const cubeLabel = (cube: { name: string; location: string }) => `${cube.name} · ${cube.location}`;
+/** Empty, TBD or cube-derived locations may be replaced by an approved room; anything else was set by a person. */
+export function isManualLocation(location: string | null, cubeLabels: string[]) {
+  const value = (location || '').trim();
+  if (!value || /^(tbd|tba|to be confirmed)$/i.test(value)) return false;
+  return !cubeLabels.includes(value);
+}
 async function loadInputs(tx: Tx | typeof db, conferenceId: string) {
   const conference = await tx.conference.findUniqueOrThrow({ where: { id: conferenceId } });
   const meetingsRaw = await tx.meeting.findMany({
-    where: { conferenceId, status: 'Confirmed' },
+    // Only meetings still to come are (re)allocated; the past stays as it happened.
+    where: { conferenceId, status: 'Confirmed', start: { gt: now() } },
     orderBy: { start: 'asc' },
   });
   const requirements = await tx.meetingCoverageRequirement.findMany({
     where: { meetingId: { in: meetingsRaw.map((m) => m.id) } },
   });
-  const meetings: AllocationMeeting[] = meetingsRaw.map((m) => {
+  // A meeting with a typed location (client office, dial-in) keeps it: allocation gives it no cube.
+  const cubeLabels = (await tx.meetingCube.findMany({ where: { conferenceId } })).flatMap((c) => [cubeLabel(c), c.location]);
+  const meetings: (AllocationMeeting & { changedAt: Date | null })[] = meetingsRaw.map((m) => {
     const requirement = requirements.find((r) => r.meetingId === m.id);
     return {
       ...m,
+      requiresCube: m.requiresCube && !isManualLocation(m.location, cubeLabels),
       requiredBankerCount: requirement?.requiredBankerCount ?? 2,
       requiredPrimaryCount: requirement?.requiredPrimaryCount ?? 1,
     };
@@ -127,6 +165,8 @@ export async function handleResourceCommand(user: User, type: string, input: unk
         ),
       })
       .parse(input);
+    const capError = preferenceLimitError(p.items.filter((x) => !x.meetingId).map((x) => x.preferenceLevel));
+    if (capError) throw new Error(capError);
     const conference = await db.conference.findUniqueOrThrow({ where: { id: p.conferenceId } });
     if (p.submit && conference.preferenceDeadline && conference.preferenceDeadline < new Date())
       throw new Error('The preference submission deadline has passed. Contact the conference lead.');
@@ -156,6 +196,12 @@ export async function handleResourceCommand(user: User, type: string, input: unk
   if (type === 'saveBankerAvailability') {
     banker(user);
     const p = z.object({ conferenceId: z.string(), windows: z.array(intervalSchema) }).parse(input);
+    const conference = await db.conference.findUniqueOrThrow({ where: { id: p.conferenceId } });
+    for (const w of p.windows) {
+      if (new Date(w.start) >= new Date(w.end)) throw new Error('Availability end must be after its start.');
+      if (formatInTimeZone(new Date(w.start), conference.timezone, 'yyyy-MM-dd') < conference.startDate || formatInTimeZone(new Date(w.end), conference.timezone, 'yyyy-MM-dd') > conference.endDate)
+        throw new Error('Availability must be within the conference dates.');
+    }
     return db.$transaction(async (tx) => {
       const before = await tx.bankerAvailability.findMany({
         where: { conferenceId: p.conferenceId, bankerId: user.id },
@@ -179,6 +225,7 @@ export async function handleResourceCommand(user: User, type: string, input: unk
   }
 
   if (type === 'saveMeetingCube') {
+    if (!canManageRooms(user)) throw new Error('Only coordinators and managers can manage rooms.');
     banker(user);
     const p = z
       .object({
@@ -270,8 +317,9 @@ export async function handleResourceCommand(user: User, type: string, input: unk
     banker(user);
     const p = z.object({ conferenceId: z.string() }).parse(input);
     return db.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(817205)`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(817204)`;
       const inputs = await loadInputs(tx, p.conferenceId);
+      const human = await humanizer(tx, p.conferenceId);
       const optimized = optimizeConference({
         meetings: inputs.meetings,
         bankers: inputs.bankers,
@@ -309,7 +357,7 @@ export async function handleResourceCommand(user: User, type: string, input: unk
             validationStatus:
               allocation.coverageComplete && allocation.roomComplete ? 'Valid' : 'Incomplete',
             preferenceScore: allocation.preferenceScore,
-            explanation: allocation.explanations.join(' ') || 'All hard constraints satisfied.',
+            explanation: human(allocation.explanations.join(' ')) || 'All hard constraints satisfied.',
           })),
         });
       const incomplete = optimized.allocations.filter(
@@ -350,7 +398,7 @@ export async function handleResourceCommand(user: User, type: string, input: unk
       const requirementErrors: string[] = [];
       const uniqueBankers = [...new Set(p.bankerIds)];
       if (uniqueBankers.length < meeting.requiredBankerCount)
-        requirementErrors.push(`Coverage ${uniqueBankers.length}/${meeting.requiredBankerCount}.`);
+        requirementErrors.push(`Needs ${meeting.requiredBankerCount} bankers, has ${uniqueBankers.length}.`);
       for (const bankerId of uniqueBankers) {
         const b = inputs.bankers.find((banker) => banker.id === bankerId);
         if (!b?.authorizedIssuerIds.includes(meeting.issuerId))
@@ -363,17 +411,38 @@ export async function handleResourceCommand(user: User, type: string, input: unk
       if (meeting.requiresCube) {
         const cube = inputs.cubes.find((c) => c.id === p.cubeId);
         if (!cube || cube.status !== 'Active' || cube.capacity < meeting.expectedAttendees)
-          requirementErrors.push('Selected cube is missing or too small.');
+          requirementErrors.push(!cube ? 'No room selected.' : cube.status !== 'Active' ? 'Selected room is not active.' : '');
         if (cube && (!cube.availability.some((w) => w.status === 'Available' && +new Date(w.start) <= +new Date(meeting.start) && +new Date(w.end) >= +new Date(meeting.end)) || cube.availability.some((w) => w.status !== 'Available' && overlaps(w, meeting))))
           requirementErrors.push('Selected cube is unavailable at this time.');
       }
+      // Hard constraints across the run: a banker or room cannot be in two overlapping meetings.
+      const others = await tx.allocationProposal.findMany({ where: { allocationRunId: run.id, id: { not: p.id } } });
+      const meetingOf = (id: string) => inputs.meetings.find((m) => m.id === id);
+      const buffer = inputs.conference.roomBufferMinutes * 60000;
+      for (const bankerId of uniqueBankers) {
+        const clash =
+          others.find((o) => o.proposedBankerIds.includes(bankerId) && meetingOf(o.meetingId) && overlaps(meetingOf(o.meetingId)!, meeting))?.meetingId ||
+          inputs.coverage.find((a) => a.isLocked && a.bankerId === bankerId && a.meetingId !== meeting.id && meetingOf(a.meetingId) && overlaps(meetingOf(a.meetingId)!, meeting))?.meetingId;
+        if (clash) requirementErrors.push(`${bankerId} is already in ${clash}.`);
+      }
+      if (p.cubeId) {
+        const padded = { start: new Date(+new Date(meeting.start) - buffer), end: new Date(+new Date(meeting.end) + buffer) };
+        const clash =
+          others.find((o) => o.proposedCubeId === p.cubeId && meetingOf(o.meetingId) && overlaps(meetingOf(o.meetingId)!, padded))?.meetingId ||
+          inputs.rooms.find((a) => a.isLocked && a.cubeId === p.cubeId && a.meetingId !== meeting.id && meetingOf(a.meetingId) && overlaps(meetingOf(a.meetingId)!, padded))?.meetingId;
+        if (clash) requirementErrors.push(`${p.cubeId} is already booked for ${clash}.`);
+        const cube = inputs.cubes.find((c) => c.id === p.cubeId);
+        if (cube && cube.capacity < meeting.expectedAttendees)
+          requirementErrors.push(`${cube.id} holds ${cube.capacity}; the meeting expects ${meeting.expectedAttendees}.`);
+      }
+      const problems = requirementErrors.filter(Boolean);
       const updated = await tx.allocationProposal.update({
         where: { id: p.id },
         data: {
           proposedBankerIds: uniqueBankers,
           proposedCubeId: p.cubeId,
-          validationStatus: requirementErrors.length ? 'Incomplete' : 'Valid',
-          explanation: requirementErrors.join(' ') || 'Manual assignment satisfies meeting-level constraints; run-level validation occurs at approval.',
+          validationStatus: problems.length ? 'Incomplete' : 'Valid',
+          explanation: (await humanizer(tx, run.conferenceId))(problems.join(' ')) || 'Manual assignment satisfies meeting-level constraints; run-level validation occurs at approval.',
           manualOverride: true,
         },
       });
@@ -386,7 +455,7 @@ export async function handleResourceCommand(user: User, type: string, input: unk
     banker(user);
     const p = z.object({ id: z.string() }).parse(input);
     return db.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(817205)`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(817204)`;
       const run = await tx.allocationRun.findUniqueOrThrow({ where: { id: p.id } });
       if (run.runStatus !== 'Proposed') throw new Error('This allocation run has already been reviewed.');
       const proposals = await tx.allocationProposal.findMany({ where: { allocationRunId: run.id } });
@@ -394,7 +463,8 @@ export async function handleResourceCommand(user: User, type: string, input: unk
       const proposedCoverage: CoverageAssignment[] = [];
       const proposedRooms: CubeAssignment[] = [];
       for (const proposal of proposals.filter((proposal) => proposal.validationStatus === 'Valid')) {
-        const meetingInput = inputs.meetings.find((m) => m.id === proposal.meetingId)!;
+        const meetingInput = inputs.meetings.find((m) => m.id === proposal.meetingId);
+        if (!meetingInput || (meetingInput.changedAt && meetingInput.changedAt > run.runTimestamp)) continue;
         let primaryAssigned = 0;
         for (const bankerId of proposal.proposedBankerIds) {
           const bankerInput = inputs.bankers.find((b) => b.id === bankerId);
@@ -417,8 +487,11 @@ export async function handleResourceCommand(user: User, type: string, input: unk
             isLocked: false,
           });
       }
+      const stale = new Set(
+        inputs.meetings.filter((m) => m.changedAt && m.changedAt > run.runTimestamp).map((m) => m.id),
+      );
       const validMeetingIds = proposals
-        .filter((proposal) => proposal.validationStatus === 'Valid')
+        .filter((proposal) => proposal.validationStatus === 'Valid' && !stale.has(proposal.meetingId))
         .map((proposal) => proposal.meetingId);
       const lockedCoverage = inputs.coverage.filter((a) => a.isLocked);
       const lockedRooms = inputs.rooms.filter((a) => a.isLocked);
@@ -440,7 +513,11 @@ export async function handleResourceCommand(user: User, type: string, input: unk
         ],
         bufferMinutes: inputs.conference.roomBufferMinutes,
       });
-      if (errors.length) throw new Error(`Allocation changed or conflicts remain: ${errors.slice(0, 4).join(' ')}`);
+      if (errors.length) {
+        const human = await humanizer(tx, run.conferenceId);
+        throw new Error(`Allocation changed or conflicts remain: ${errors.slice(0, 4).map(human).join(' ')}`);
+      }
+      const cubeLabels = (await tx.meetingCube.findMany({ where: { conferenceId: run.conferenceId } })).flatMap((c) => [cubeLabel(c), c.location]);
       for (const meetingId of validMeetingIds) {
         await tx.meetingCoverageAssignment.deleteMany({ where: { meetingId, isLocked: false } });
         await tx.meetingCubeAssignment.deleteMany({ where: { meetingId, isLocked: false } });
@@ -469,18 +546,23 @@ export async function handleResourceCommand(user: User, type: string, input: unk
         const cube = approvedRoom
           ? await tx.meetingCube.findUnique({ where: { id: approvedRoom.cubeId } })
           : null;
+        const current = await tx.meeting.findUniqueOrThrow({ where: { id: meetingId } });
+        // A location typed by a person (not one derived from a cube) is never overwritten.
+        const keepLocation = isManualLocation(current.location, cubeLabels);
         await tx.meeting.update({
           where: { id: meetingId },
           data: {
             bankerIds: approvedBankers.map((a) => a.bankerId),
-            ...(cube ? { location: `${cube.name} · ${cube.location}` } : {}),
+            ...(cube && !keepLocation ? { location: cubeLabel(cube) } : {}),
           },
         });
       }
+      // Check the final schedule, including retained rooms on skipped or stale meetings.
+      for (const meetingId of validMeetingIds) await assertRoomBooking(tx, meetingId);
       const approved = validMeetingIds.length;
       await tx.allocationRun.update({
         where: { id: run.id },
-        data: { runStatus: 'Approved', approvedBy: user.id, approvedAt: new Date() },
+        data: { runStatus: 'Approved', approvedBy: user.id, approvedAt: now() },
       });
       await audit(tx, user, 'Conference allocation approved', 'AllocationRun', run.id, run, {
         approved,
@@ -488,6 +570,64 @@ export async function handleResourceCommand(user: User, type: string, input: unk
       });
       return { approved, unresolved: proposals.length - approved };
     });
+  }
+
+  if (type === 'allocationDiff') {
+    // Dry run of "Approve valid": what would change, per meeting, without writing anything.
+    banker(user);
+    const p = z.object({ id: z.string() }).parse(input);
+    const run = await db.allocationRun.findUniqueOrThrow({ where: { id: p.id } });
+    const [proposals, inputs, users, cubes, meetings, label] = await Promise.all([
+      db.allocationProposal.findMany({ where: { allocationRunId: run.id } }),
+      loadInputs(db, run.conferenceId),
+      db.user.findMany(),
+      db.meetingCube.findMany({ where: { conferenceId: run.conferenceId } }),
+      db.meeting.findMany({ where: { conferenceId: run.conferenceId } }),
+      humanizer(db, run.conferenceId),
+    ]);
+    const name = (id: string) => users.find((u) => u.id === id)?.name || id;
+    const cubeName = (id?: string | null) => (id ? cubes.find((c) => c.id === id)?.name || id : 'none');
+    const cubeLabels = cubes.flatMap((c) => [cubeLabel(c), c.location]);
+    const changes = [];
+    const isStale = (meetingId: string) => {
+      const m = meetings.find((x) => x.id === meetingId);
+      return Boolean(m?.changedAt && m.changedAt > run.runTimestamp) || m?.status !== 'Confirmed';
+    };
+    for (const proposal of proposals.filter((x) => x.validationStatus === 'Valid' && !isStale(x.meetingId))) {
+      const meeting = meetings.find((m) => m.id === proposal.meetingId);
+      if (!meeting) continue;
+      const current = inputs.coverage.filter((a) => a.meetingId === meeting.id);
+      const locked = current.filter((a) => a.isLocked).map((a) => a.bankerId);
+      const before = current.map((a) => a.bankerId);
+      const after = [...new Set([...locked, ...proposal.proposedBankerIds])];
+      const room = inputs.rooms.find((r) => r.meetingId === meeting.id);
+      const roomLocked = Boolean(room?.isLocked);
+      const roomAfter = roomLocked ? room!.cubeId : proposal.proposedCubeId || room?.cubeId || null;
+      const add = after.filter((id) => !before.includes(id)).map(name);
+      const remove = before.filter((id) => !after.includes(id)).map(name);
+      const roomChange = (room?.cubeId || null) !== roomAfter ? { from: cubeName(room?.cubeId), to: cubeName(roomAfter) } : null;
+      const keepsLocation = Boolean(roomChange) && isManualLocation(meeting.location, cubeLabels);
+      if (!add.length && !remove.length && !roomChange) continue;
+      changes.push({
+        meetingId: meeting.id,
+        meeting: label(meeting.id),
+        add,
+        remove,
+        room: roomChange,
+        locked: [...locked.map(name), ...(roomLocked ? [cubeName(room!.cubeId)] : [])],
+        keepsLocation: keepsLocation ? meeting.location : null,
+      });
+    }
+    return {
+      changes,
+      valid: proposals.filter((x) => x.validationStatus === 'Valid').length,
+      skipped: proposals
+        .filter((x) => x.validationStatus !== 'Valid' || isStale(x.meetingId))
+        .map((x) => ({
+          meeting: label(x.meetingId),
+          reason: isStale(x.meetingId) ? 'The meeting changed after this proposal. Run allocation again.' : label(x.explanation),
+        })),
+    };
   }
 
   if (type === 'toggleCoverageLock') {
@@ -510,7 +650,7 @@ export async function handleResourceCommand(user: User, type: string, input: unk
 }
 
 export async function getResourceState(user: User) {
-  if (user.role !== 'BANKER')
+  if (!isDesk(user.role))
     return {
       bankerPreferences: [],
       bankerAvailability: [],
@@ -544,11 +684,21 @@ export async function getResourceState(user: User) {
     db.meetingCubeAssignment.findMany(),
     db.allocationRun.findMany({ orderBy: { runTimestamp: 'desc' }, take: 20 }),
   ]);
-  const allocationProposals = allocationRuns.length
+  const proposalRows = allocationRuns.length
     ? await db.allocationProposal.findMany({
         where: { allocationRunId: { in: allocationRuns.map((r) => r.id) } },
       })
     : [];
+  // A proposal is stale when its meeting changed after the run that produced it.
+  const changed = await db.meeting.findMany({
+    where: { id: { in: proposalRows.map((p) => p.meetingId) }, changedAt: { not: null } },
+    select: { id: true, changedAt: true, status: true },
+  });
+  const allocationProposals = proposalRows.map((p) => {
+    const run = allocationRuns.find((r) => r.id === p.allocationRunId);
+    const m = changed.find((x) => x.id === p.meetingId);
+    return { ...p, stale: Boolean(run && m?.changedAt && m.changedAt > run.runTimestamp) };
+  });
   return {
     bankerPreferences,
     bankerAvailability,

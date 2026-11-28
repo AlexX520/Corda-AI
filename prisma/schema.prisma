@@ -10,6 +10,12 @@ model User {
   name String
   email String @unique
   role String
+  /// Bumped on sign-out so every earlier session token stops working.
+  sessionVersion Int @default(0)
+  /// Start of the previous visit, for "What changed since you were last here".
+  lastSeenAt DateTime?
+  /// Conference coordinator: may act on the schedule. Other bankers only view and set preferences.
+  coordinator Boolean @default(false)
 }
 model Conference {
   id String @id
@@ -24,6 +30,8 @@ model Conference {
   preferenceWeight Int @default(100)
   workloadWeight Int @default(12)
   backToBackWeight Int @default(5)
+  /// Conference / NDR / Roadshow
+  type String @default("Conference")
 }
 model Issuer {
   id String @id
@@ -32,11 +40,22 @@ model Issuer {
   color String
   contactEmail String
   ownerId String?
+  /// "Hold all changes": set from an escalation; every change for this issuer needs an override reason.
+  holdChanges Boolean @default(false)
+  holdReason String @default("")
+  holdSetBy String?
+  holdSetAt DateTime?
+  /// Extra sender addresses treated as this company (e.g. test mailboxes).
+  extraContacts String[] @default([])
 }
 model Investor {
   id String @id
   name String
   contactEmail String
+  /// Salesperson covering this account.
+  coverageSalesId String?
+  /// Extra sender addresses treated as this company (e.g. test mailboxes).
+  extraContacts String[] @default([])
 }
 model Email {
   id String @id @default(cuid())
@@ -54,18 +73,44 @@ model Email {
   investorId String?
   category String
   status String @default("Pending review")
-  proposal Proposal?
+  source String @default("manual")
+  graphId String?
+  /// internal | verified | unverified — sender domain checked against registered contacts.
+  senderStatus String @default("unknown")
+  /// Human-readable warnings: links, credential requests, possible MNPI, embedded instructions.
+  securityFlags String[] @default([])
+  /// How the conference was chosen when the email did not name one.
+  contextNote String @default("")
+  /// Forwarded mail: who wrote the forwarded message, and who forwarded it.
+  originalSender String?
+  originalSenderName String?
+  forwardedBy String?
+  /// Client escalation (complaint, threat, urgent same-day); the email's asks are still extracted.
+  escalation Boolean @default(false)
+  escalationReasons String[] @default([])
+  /// Unverified sender, credential/portal links, data-exfiltration requests or hidden instructions.
+  suspicious Boolean @default(false)
+  proposals Proposal[]
 }
+/// One ask inside an email. A reply-all with three changes has three proposals.
 model Proposal {
   id String @id @default(cuid())
-  emailId String @unique
+  emailId String
   email Email @relation(fields:[emailId], references:[id])
+  askIndex Int @default(0)
+  summary String @default("")
   extraction Json
   status String @default("Pending")
   reviewerId String?
   reviewNote String?
+  /// Reviewer re-checked the ask after its meeting changed.
+  refreshedAt DateTime?
+  /// The reviewer changed what Corda read before approving (for "handled without edits").
+  editedOnReview Boolean @default(false)
+  reviewedAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  @@unique([emailId, askIndex])
 }
 model Availability {
   id String @id @default(cuid())
@@ -93,6 +138,8 @@ model MeetingRequest {
   notes String @default("")
   priority String @default("Normal")
   status String
+  sourceEmailId String?
+  attendees Int?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   meeting Meeting?
@@ -114,6 +161,16 @@ model Meeting {
   approvedBy String
   expectedAttendees Int @default(4)
   requiresCube Boolean @default(true)
+  /// Optimistic concurrency + "changed since": bumped on every schedule change.
+  version Int @default(0)
+  changedAt DateTime?
+  changedBy String?
+  changeSummary String @default("")
+  /// An investor threatened to drop it if it moves again.
+  protected Boolean @default(false)
+  protectedReason String @default("")
+  protectedBy String?
+  createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([conferenceId, issuerId])
 }
@@ -125,12 +182,17 @@ model Action {
   issuerId String?
   investorId String?
   emailId String?
+  proposalId String?
   requestId String?
+  meetingId String?
   assignedTo String?
+  /// Also notified (e.g. the issuer owner on an escalation addressed to another banker).
+  ccUserIds String[] @default([])
   priority String @default("Normal")
   status String @default("Open")
   recommendation String
   createdAt DateTime @default(now())
+  @@index([proposalId])
 }
 model Draft {
   id String @id @default(cuid())
@@ -147,6 +209,11 @@ model Draft {
   status String @default("Draft")
   approvedBy String?
   simulatedSentAt DateTime?
+  deliveryMode String?
+  deliveryReceipt String?
+  /// Exact domains allowed without a second confirmation (thread/meeting parties + internal).
+  allowedDomains String[] @default([])
+  kind String @default("")
   createdAt DateTime @default(now())
 }
 model AuditLog {
@@ -157,7 +224,42 @@ model AuditLog {
   entityId String
   before Json?
   after Json?
+  issuerId String?
+  meetingId String?
+  emailId String?
+  note String?
   createdAt DateTime @default(now())
+  @@index([createdAt])
+}
+
+/// Per-person notices: a change to "your" meeting by someone else, a client's request moving, etc.
+model Notification {
+  id String @id @default(cuid())
+  userId String
+  actorId String?
+  kind String
+  text String
+  meetingId String?
+  emailId String?
+  requestId String?
+  readAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([userId, createdAt])
+}
+
+/// When a planner was exported for an audience, to mark "changed since last sent".
+model ExportLog {
+  id String @id @default(cuid())
+  conferenceId String
+  scope String
+  audienceId String?
+  userId String
+  /// Meetings in the export, to show "new / changed / removed since last sent" next time.
+  meetingIds String[] @default([])
+  /// A download is not a send: only exports marked as sent are the baseline for change marks.
+  sentAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([conferenceId, scope, audienceId])
 }
 
 model BankerPreference {
@@ -283,4 +385,37 @@ model AllocationProposal {
   updatedAt DateTime @updatedAt
   @@unique([allocationRunId, meetingId])
   @@index([meetingId])
+}
+
+model OutlookAccount {
+  id String @id @default(cuid())
+  userId String @unique
+  email String
+  displayName String @default("")
+  refreshToken String
+  deltaLink String?
+  lastSyncAt DateTime?
+  lastSyncCount Int @default(0)
+  lastError String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+/// One-time Outlook sign-in handshake (state + PKCE verifier). Kept in the database so it
+/// survives serverless hosts where the callback may hit a different instance.
+model OutlookAuthState {
+  state String @id
+  userId String
+  verifier String
+  appOrigin String
+  createdAt DateTime @default(now())
+}
+
+/// Ask Corda questions: kept apart from the audit trail (they change nothing).
+model AskLog {
+  id String @id @default(cuid())
+  userId String
+  question String
+  pattern String
+  createdAt DateTime @default(now())
+  @@index([userId, createdAt])
 }
