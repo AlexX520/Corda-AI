@@ -479,9 +479,9 @@ export function MeetingForm({
         </Field>
       </div>
       <div className="two-cols">
-        <Field label="Meeting room">
+        <Field label="Meeting room" hint="Optional manual override. Leave unassigned for batch allocation before the conference.">
           <Select value={cubeId} onChange={(e) => setCubeId(e.target.value)}>
-            <option value="">No cube</option>
+            <option value="">Unassigned — allocate later</option>
             {cubes.map((x) => (
               <option key={x.id} value={x.id}>
                 {x.name} · seats {x.capacity}

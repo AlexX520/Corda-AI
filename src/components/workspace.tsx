@@ -57,11 +57,10 @@ import { ResourceAllocationView } from './resources';
 import { AuditTrail } from './audit';
 import { SalesEmailsView, SalesHome } from './sales';
 import { ManagerHome, type Drill } from './manager';
-import { HoldsBar, MyDay } from './myday';
+import { HoldsBar } from './myday';
 import { MySchedule, MyPreferences } from './banker-portal';
 import { SenderContacts } from './sender-contacts';
 import { Inbox } from './inbox';
-import { DayGrid } from './schedule-grid';
 import { inboxItems, type InboxItem, type ItemKind } from './inbox-model';
 import { AskCorda, AskPanel } from './ask';
 import { MeetingDrawer, MeetingForm } from './meeting';
@@ -351,7 +350,7 @@ export function Workspace() {
     if (data && isDesk(data.user.role)) {
       setClassic(false);
       setQueueSection('tasks');
-      setPage(data.user.role === 'MANAGER' || page === 'queue' ? 'queue' : 'overview');
+      setPage('queue');
     }
   }
   async function switchUser(id: string) {
@@ -469,7 +468,7 @@ export function Workspace() {
           ]
       : banker
         ? [
-            { id: 'overview', label: 'Today', icon: Sun },
+            { id: 'overview', label: 'Overview', icon: BarChart3 },
             { id: 'queue', label: 'Inbox', icon: InboxIcon, count: inboxCount },
             { id: 'schedule', label: 'Schedule', icon: CalendarDays },
             { id: 'allocation', label: 'Rooms & coverage', icon: SlidersHorizontal },
@@ -487,7 +486,7 @@ export function Workspace() {
     : drill?.focus === 'escalation'
       ? { label: 'Escalations', test: (a: AppState['actions'][number]) => actionKind(a, data).id === 'escalation' }
       : null;
-  // One coordinator: the to-do list lives on Today as a strip of cards; managers keep the Inbox page.
+  // Coordinators and managers share the dashboard; decisions live in the Inbox.
   function inboxEl(layout: 'split' | 'strip') {
     return (
       <Inbox
@@ -677,7 +676,7 @@ export function Workspace() {
               <strong>{queueSection === 'emails' ? 'Email reviews' : 'Draft communications'}</strong>
             </div>
           )}
-          {page === 'overview' && manager && (
+          {page === 'overview' && canOperate(data.user) && (
             <ManagerHome
               data={data}
               onOpenEvent={(id) => {
@@ -690,21 +689,6 @@ export function Workspace() {
             <MySchedule data={data} conferenceId={conferenceId} onOpenMeeting={setMeetingId} onPreferences={() => navigate('preferences')} />
           )}
           {page === 'preferences' && <MyPreferences data={data} conferenceId={conferenceId} run={run} />}
-          {page === 'overview' && banker && !manager && !viewer && (
-            <MyDay
-              data={data}
-              conferenceId={conferenceId}
-              openActions={openActions}
-              run={run}
-              onItem={openItem}
-              onOpenMeeting={setMeetingId}
-              onOpenQueue={() => { setDrill(null); setClassic(false); navigate('queue'); }}
-              onOpenSchedule={() => navigate('planner')}
-              onOpenAudit={() => navigate('audit')}
-              onOpenType={(t) => { setDrill(null); setClassic(false); setInboxType(t); navigate('queue'); }}
-              desk={inboxEl('strip')}
-            />
-          )}
           {page === 'ask' && <AskCorda data={data} conferenceId={conferenceId} onOpenMeeting={setMeetingId} />}
           {page === 'overview' && !banker && (
             <SalesHome
@@ -731,7 +715,7 @@ export function Workspace() {
             />
           )}
           {page === 'queue' && queueSection === 'tasks' && !classic && banker && (
-            inboxEl('split')
+            <><HoldsBar data={data} run={run} />{inboxEl('split')}</>
           )}
           {page === 'queue' && queueSection === 'tasks' && classic && (
             <button className="v5-link back" onClick={() => setClassic(false)}>
@@ -780,10 +764,8 @@ export function Workspace() {
               search={search}
               run={run}
               onEmail={(id) => openEmail(id)}
+            onOpenMeeting={setMeetingId}
             />
-          )}
-          {page === 'schedule' && scheduleSection === 'schedule' && (
-            <DayGrid key={`grid-${conferenceId}`} data={data} conferenceId={conferenceId} onOpenMeeting={setMeetingId} onOpenEmail={banker ? (id) => openEmail(id) : undefined} />
           )}
           {page === 'schedule' && scheduleSection === 'schedule' && (
             <PlannerView
@@ -984,7 +966,7 @@ export function Workspace() {
           run={run}
         />
       )}
-      {reviewEmail && !(page === 'queue' && queueSection === 'tasks' && !classic && banker) && !(page === 'overview' && banker && !manager) && (
+      {reviewEmail && !(page === 'queue' && queueSection === 'tasks' && !classic && banker) && (
         <EmailReview
           key={reviewEmail.id}
           email={reviewEmail}

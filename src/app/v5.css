@@ -2716,3 +2716,59 @@ a.v5-kpi:hover { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12); }
 .v5-kpis div.v5-kpi { cursor: default; }
 .v5-coverage h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
 .v5-coverage h3 .q { font-size: 13px; font-weight: 400; color: var(--v5-muted, #8a8a85); }
+
+/* Issuer availability: a shared vertical time axis with conference-day columns. */
+.issuer-cal-scroll { max-height: 660px; overflow: auto; scrollbar-width: thin; background: #fff; }
+.issuer-cal-grid { display: grid; position: relative; }
+.issuer-cal-corner, .issuer-cal-date { position: sticky; top: 0; z-index: 5; background: #fff; border-bottom: 1px solid var(--border); }
+.issuer-cal-corner { left: 0; z-index: 7; display: flex; align-items: flex-end; padding: 0 12px 15px; font-size: 10px; color: var(--muted); }
+.issuer-cal-date { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 3px 10px; padding: 15px 18px 13px; border-left: 1px solid var(--border); }
+.issuer-cal-date > span { font-size: 12px; color: var(--muted); grid-column: 1 / -1; }
+.issuer-cal-date > strong { font-size: 27px; line-height: 1.15; font-weight: 500; letter-spacing: -1px; }
+.issuer-cal-date > small { font-size: 11px; color: var(--muted); text-align: right; }
+.issuer-cal-date.is-today { box-shadow: inset 0 3px var(--ink); background: #fafaf9; }
+.issuer-cal-hours { position: sticky; left: 0; z-index: 3; background: #fff; }
+.issuer-cal-hours > span { position: absolute; width: 100%; padding: 7px 12px 0 0; text-align: right; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.issuer-cal-day { position: relative; border-left: 1px solid var(--border); background-color: #fafaf9; background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 39px, #efefec 39px, #efefec 40px, transparent 40px, transparent 79px, #e4e4e1 79px, #e4e4e1 80px); }
+.issuer-cal-window { position: absolute; left: 5px; right: 5px; padding: 7px 11px; overflow: hidden; border-left: 2px solid #88b89d; background: #eaf4ed; color: #3a7250; border-radius: 3px; font-size: 11px; }
+.issuer-cal-window > span, .issuer-cal-window > small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.issuer-cal-window > small { margin-top: 4px; font-size: 10px; opacity: .8; }
+.issuer-cal-window.hold, .issuer-cal-window.blocked { border-left-color: #c0a36a; background: repeating-linear-gradient(135deg, #f9f5ec, #f9f5ec 5px, #f3eddf 5px, #f3eddf 6px); color: #8a682a; }
+.issuer-cal-meeting { position: absolute; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; border: 1px solid #cecae7; border-left: 3px solid #7666ac; border-radius: 5px; padding: 3px 9px; overflow: hidden; background: #eeecf7; color: #463969; text-align: left; cursor: pointer; box-shadow: 0 1px 2px #27213b08; }
+.issuer-cal-meeting > strong { font-size: 11px; line-height: 15px; font-weight: 600; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.issuer-cal-meeting > span, .issuer-cal-meeting > small { font-size: 10px; line-height: 12px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.issuer-cal-meeting > small { opacity: .8; }
+.issuer-cal-meeting:hover { background: #e3def2; border-color: #a89bcf; box-shadow: 0 2px 8px #40346015; }
+.issuer-cal-meeting:focus-visible { z-index: 6; outline-offset: -2px; }
+.issuer-cal-meeting.tentative { border-style: dashed; }
+.issuer-cal-empty { margin: 18px 14px; font-size: 11px; color: #92928e; }
+.issuer-cal-now { position: absolute; z-index: 4; left: 0; right: 0; height: 1px; background: #b34343; pointer-events: none; }
+.issuer-cal-now::before { content: ''; display: block; position: absolute; left: -4px; top: -3px; width: 7px; height: 7px; border-radius: 50%; background: #b34343; }
+.issuer-cal-records { border-top: 1px solid var(--border); padding: 14px 20px; }
+.issuer-cal-records > summary { cursor: pointer; font-size: 12px; font-weight: 500; }
+.issuer-cal-records > summary span { color: var(--muted); font-weight: 400; margin-left: 8px; font-size: 11px; }
+.issuer-cal-record-list { margin-top: 12px; }
+.issuer-cal-record { padding: 10px 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid var(--line); }
+.issuer-cal-record strong, .issuer-cal-record small { display: block; font-size: 11px; }
+.issuer-cal-record small { color: var(--muted); margin-top: 3px; }
+.issuer-cal-record > div:last-child { display: flex; align-items: center; gap: 16px; }
+.issuer-cal-record .text-button { display: inline-flex; gap: 4px; align-items: center; font-size: 11px; }
+@media (max-width: 700px) { .issuer-cal-scroll { max-height: 560px; } .issuer-cal-record { align-items: flex-start; flex-direction: column; } .issuer-cal-records > summary span { display: block; margin: 5px 0 0 15px; } }
+.availability-panel .issuer-cal-legend { display: flex; gap: 15px; align-items: center; color: var(--muted); font-size: 10px; flex-wrap: wrap; }
+.issuer-cal-legend > span { display: inline-flex; align-items: center; gap: 5px; }
+.issuer-cal-legend i { display: inline-block; width: 6px; height: 6px; border-radius: 2px; }
+.issuer-cal-legend .green-dot { background: #88b89d; }
+.issuer-cal-legend .blue-dot { background: #7666ac; }
+.issuer-cal-legend .amber-dot { background: #c0a36a; }
+@media (max-width: 700px) { .availability-panel .panel-heading { align-items: flex-start; flex-direction: column; gap: 12px; } }
+
+.banker-availability { padding: 24px; display: grid; gap: 16px; }
+.banker-availability > button { justify-self: start; }
+.availability-day { border-top: 1px solid var(--border, #e5e5e5); padding-top: 16px; display: grid; gap: 12px; }
+.availability-actions, .availability-slot { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.availability-slot { padding: 12px; background: #f7f7f7; border-radius: 10px; }
+.availability-slot strong { min-width: 160px; }
+.availability-slot label { display: flex; align-items: center; gap: 8px; }
+.availability-slot input { padding: 8px; border: 1px solid #ddd; border-radius: 6px; background: white; max-width: 100%; }
+.available-label { color: #26784b; }
+.availability-conflicts { background: #fff8e9; padding: 16px; border-radius: 10px; }

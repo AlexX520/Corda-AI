@@ -6,6 +6,7 @@ import type { AppState } from '@/lib/types';
 import { Button } from './ui/button';
 import { fmt, names, type Run } from './shared';
 import { myMeetings } from './myday';
+import { BankerAvailability } from './banker-availability';
 
 /**
  * A banker who is not a coordinator: they cover meetings and say which ones they want, but they
@@ -143,6 +144,8 @@ export function MyPreferences({ data, conferenceId, run }: { data: AppState; con
         <h1>My preferences</h1>
         <p>Which issuers you must attend, want to prioritise, or cannot cover. The manager runs allocation with these.</p>
       </header>
+      {data.user.role === 'BANKER' && !data.user.coordinator && <BankerAvailability key={`${conferenceId}:${me}`} data={data} conferenceId={conferenceId} run={run} />}
+      <h2>Issuer preferences</h2>
       <div className="v5-card v5-prefs-form">
         {issuers.map((i) => {
           const level = levels[i.id] || 'No Preference';

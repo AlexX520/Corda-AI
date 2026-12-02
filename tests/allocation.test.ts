@@ -24,3 +24,17 @@ test('must-attend conflicts name the clashing meeting, not a generic reason', ()
   const result = optimize({ meetings, preferences, bankers: [banker('primary', true), banker('support'), banker('other', true)] });
   assert(result.allocations.some((a) => a.explanations.some((e) => /Must-attend banker primary is already in m[12]\./.test(e))));
 });
+
+test('shortened availability excludes a banker even with must-attend preference', () => {
+  const b = banker('primary', true);
+  b.availability[0].end = '2026-10-19T14:15:00Z';
+  const result = optimize({ bankers: [b, banker('support')], preferences: [{ bankerId: b.id, issuerId: 'issuer', preferenceLevel: 'Must Attend', preferenceWeight: 120, isMandatory: true }] });
+  assert(!result.allocations[0].bankerIds.includes(b.id));
+});
+
+test('approval rejects a proposal after banker submits a new conflict', () => {
+  const b = banker('primary', true);
+  b.availability.push({ start: '2026-10-19T14:15:00Z', end: '2026-10-19T14:45:00Z', status: 'Unavailable' });
+  const errors = validateApprovedAllocations({ meetings: [meeting()], bankers: [b, banker('support')], cubes: [cube()], coverage: [{ meetingId: 'm1', bankerId: b.id, coverageRole: 'Primary', isLocked: true }, { meetingId: 'm1', bankerId: 'support', coverageRole: 'Support', isLocked: false }], rooms: [{ meetingId: 'm1', cubeId: 'c1', isLocked: false }], bufferMinutes: 0 });
+  assert(errors.some(e => e.includes('primary is unavailable')));
+});

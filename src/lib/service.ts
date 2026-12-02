@@ -1,3 +1,4 @@
+import { assertRoomBooking } from './room-booking';
 import { ALLOCATION_COMMANDS, canAllocate, canOperate, isDesk, SELF_SERVICE_COMMANDS } from './roles';
 import { Prisma, User } from '@prisma/client';
 import { z } from 'zod';
@@ -476,7 +477,7 @@ async function confirmRequest(
   if (!isAvailable(r, windows, busy))
     throw new Error('This slot is no longer available. Review the alternatives.');
   // Staff it without double-booking anyone: the issuer's banker if free, else the approver, else
-  // nobody (allocation picks it up). Same for the room: the smallest free cube that fits.
+  // nobody (allocation picks it up). Rooms stay unassigned until a batch allocation is approved.
   const clash = await tx.meeting.findMany({ where: { conferenceId: r.conferenceId, status: 'Confirmed', start: { lt: r.end }, end: { gt: r.start } } });
   const clashIds = clash.map((x) => x.id);
   const busyBankers = new Set([
@@ -485,13 +486,6 @@ async function confirmRequest(
   ]);
   const issuerRow = await tx.issuer.findUnique({ where: { id: r.issuerId } });
   const banker = [issuerRow?.ownerId, isDesk(user.role) ? user.id : null].find((b): b is string => Boolean(b) && !busyBankers.has(b!));
-  const takenCubes = new Set((await tx.meetingCubeAssignment.findMany({ where: { meetingId: { in: clashIds } } })).map((x) => x.cubeId));
-  const people = r.attendees || 4;
-  const cube = location
-    ? null
-    : (await tx.meetingCube.findMany({ where: { conferenceId: r.conferenceId, status: 'Active' }, orderBy: { capacity: 'asc' } })).find(
-        (c) => c.capacity >= people && !takenCubes.has(c.id),
-      );
   const m = await tx.meeting.create({
     data: {
       requestId: r.id,
@@ -501,7 +495,7 @@ async function confirmRequest(
       start: r.start,
       end: r.end,
       status: 'Confirmed',
-      location: cube ? `${cube.name} · ${cube.location}` : location,
+      location: location.trim(),
       bankerIds: banker ? [banker] : [],
       approvedRecipients: [],
       approvedBy: user.id,
@@ -510,7 +504,6 @@ async function confirmRequest(
     },
   });
   if (banker) await tx.meetingCoverageAssignment.create({ data: { meetingId: m.id, bankerId: banker, coverageRole: 'Primary', assignmentStatus: 'Approved', assignedBy: user.id } });
-  if (cube) await tx.meetingCubeAssignment.create({ data: { meetingId: m.id, cubeId: cube.id, assignmentStatus: 'Approved', assignedBy: user.id } });
   await tx.meetingRequest.update({ where: { id }, data: { status: 'Confirmed' } });
   await tx.action.updateMany({
     where: { requestId: id, status: 'Open' },
@@ -524,6 +517,7 @@ async function confirmRequest(
 }
 /** A moved meeting keeps its bankers and room, but they must be re-checked. */
 async function markResourcesForReview(tx: Tx, user: User, m: { id: string; conferenceId: string; issuerId: string; investorId: string }) {
+  await assertRoomBooking(tx, m.id);
   await tx.meetingCoverageAssignment.updateMany({
     where: { meetingId: m.id },
     data: { assignmentStatus: 'Needs Review' },
@@ -915,6 +909,7 @@ async function assignResources(tx: Tx, user: User, meetingId: string, bankerIds:
       create: { meetingId, cubeId, assignmentStatus: 'Approved', assignedBy: user.id },
       update: { cubeId, assignmentStatus: 'Approved', assignedBy: user.id },
     });
+  await assertRoomBooking(tx, meetingId);
 }
 async function meetingCommand(user: User, type: string, input: unknown): Promise<unknown> {
   banker(user);
@@ -2292,7 +2287,7 @@ export async function command(user: User, type: string, input: unknown): Promise
     });
   }
   if (type === 'metrics') {
-    if (user.role !== 'MANAGER') throw new Error('Forbidden');
+    if (!canOperate(user)) throw new Error('Forbidden');
     const p = z.object({ conferenceId: z.string().optional() }).parse(input);
     return managerMetrics(p.conferenceId);
   }
@@ -3097,7 +3092,7 @@ export async function getState(user: User) {
     auditLogs,
     slots,
     ...resourceState,
-    metrics: user.role === 'MANAGER' ? await managerMetrics() : null,
+    metrics: canOperate(user) ? await managerMetrics() : null,
     now: now().toISOString(),
     parser: process.env.LLM_API_KEY ? 'Configured LLM (rule parser when unreachable)' : 'Deterministic mock',
     llm: { configured: Boolean(process.env.LLM_API_KEY), model: process.env.LLM_MODEL || 'gpt-4.1-mini' },

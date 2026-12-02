@@ -36,7 +36,7 @@ export function ManagerHome({
     };
   }, [eventId, data.metrics?.generatedAt]);
   const m = (eventId ? scoped : data.metrics) as M | null;
-  if (!m) return <Empty title="Loading metrics" description="Team metrics are available to managers." />;
+  if (!m) return <Empty title="Loading metrics" description="Loading the latest desk activity." />;
   const plural = (k: number, w: string) => `${k} ${w}${k === 1 ? '' : 's'}`;
   const maxCover = Math.max(...m.workload.map((w) => w.meetings), 1);
   return (

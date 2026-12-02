@@ -974,9 +974,9 @@ export function RequestDecision({
       )}
       {!conflict && (
         <label className="dc-pick">
-          <span>Room</span>
+          <span>Location override (optional)</span>
           <input
-            placeholder="Optional, e.g. Ocean Tower · 201"
+            placeholder="Leave blank for later room allocation"
             value={location}
             onChange={(ev) => setLocation(ev.target.value)}
           />

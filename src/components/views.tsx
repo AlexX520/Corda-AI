@@ -24,7 +24,7 @@ import { Button } from './ui/button';
 import { Dialog } from './ui/dialog';
 import { AvailabilityForm } from './forms';
 import { HistoryTimeline } from './history';
-import { resolveTimeline, type TimelineKind, type TimelineSegment } from '@/lib/scheduling';
+import { IssuerCalendar } from './issuer-calendar';
 import { Avatar, Badge, Empty, Field, fmt, names, Run } from './shared';
 const requestTabs = [
   {
@@ -635,12 +635,14 @@ export function AvailabilityView({
   search,
   run,
   onEmail,
+  onOpenMeeting,
 }: {
   data: AppState;
   conferenceId: string;
   search: string;
   run: Run;
   onEmail: (id: string) => void;
+  onOpenMeeting: (id: string) => void;
 }) {
   const [selected, setSelected] = useState(data.issuers[0].id),
     [editing, setEditing] = useState(false);
@@ -651,9 +653,6 @@ export function AvailabilityView({
   const av = data.availability.filter(
       (a) => a.conferenceId === conferenceId && a.issuerId === selected,
     ),
-    meetings = data.meetings.filter(
-      (m) => m.conferenceId === conferenceId && m.issuerId === selected && m.status !== 'Cancelled',
-    ),
     requests = data.requests.filter(
       (r) =>
         r.conferenceId === conferenceId &&
@@ -661,14 +660,12 @@ export function AvailabilityView({
         !['Cancelled', 'Confirmed'].includes(r.status),
     );
   const days = eachDayOfInterval({ start: parseISO(c.startDate), end: parseISO(c.endDate) });
-  const slots =
-    data.slots.find((s) => s.conferenceId === conferenceId && s.issuerId === selected)?.slots || [];
   return (
     <>
       <div className="page-heading">
         <div>
           <h1>Issuer availability</h1>
-          <p>{issuers.length} issuers</p>
+          <p>{format(days[0], 'MMM d')}–{format(days[days.length - 1], 'MMM d, yyyy')} · {c.name}</p>
         </div>
         <div className="availability-heading-actions">
           <Select value={selected} onChange={(event) => setSelected(event.target.value)} aria-label="Select issuer">
@@ -690,7 +687,7 @@ export function AvailabilityView({
               </p>
             </div>
           </div>
-          <div className="legend">
+          <div className="issuer-cal-legend">
             <span>
               <i className="green-dot" />
               Available
@@ -705,85 +702,15 @@ export function AvailabilityView({
             </span>
           </div>
         </div>
-        <div className="availability-days">
-          {days.map((day) => {
-            const date = format(day, 'yyyy-MM-dd');
-            return (
-              <section key={date}>
-                <div className="day-heading">
-                  <strong>{format(day, 'EEEE')}</strong>
-                  <span>{format(day, 'MMM d')}</span>
-                </div>
-                <div className="day-content">
-                  <DayTimeline
-                    segments={resolveTimeline([
-                      ...av
-                        .filter((a) => fmt(a.start, c.timezone, 'yyyy-MM-dd') === date)
-                        .map((a) => ({ start: a.start, end: a.end, kind: (a.kind === 'Available' ? 'available' : a.kind === 'Hold' ? 'hold' : 'blocked') as TimelineKind })),
-                      ...meetings
-                        .filter((m) => fmt(m.start, c.timezone, 'yyyy-MM-dd') === date)
-                        .map((m) => ({ start: m.start, end: m.end, kind: 'meeting' as TimelineKind, ref: m.id })),
-                    ])}
-                    zone={c.timezone}
-                    label={(ref) => {
-                      const m = meetings.find((x) => x.id === ref);
-                      return m ? `${n.investor(m.investorId)}${m.location ? ` · ${m.location}` : ''}` : '';
-                    }}
-                  />
-                  {canOperate(data.user) && av.some((a) => fmt(a.start, c.timezone, 'yyyy-MM-dd') === date) && (
-                    <details className="raw-windows">
-                      <summary>Edit recorded windows</summary>
-                  {av
-                    .filter((a) => fmt(a.start, c.timezone, 'yyyy-MM-dd') === date)
-                    .map((a) => (
-                      <div
-                        key={a.id}
-                        className={`availability-window ${a.kind !== 'Available' ? 'hold' : ''}`}
-                      >
-                        <div>
-                          <strong>
-                            {fmt(a.start, c.timezone, 'h:mm a')} –{' '}
-                            {fmt(a.end, c.timezone, 'h:mm a')}
-                          </strong>
-                          <small>{a.kind === 'Available' ? 'Approved availability' : a.kind === 'Blocked' ? 'Not available (from email)' : a.kind}</small>
-                        </div>
-                        {canOperate(data.user) && (
-                          <button
-                            title={a.kind === 'Hold' ? 'Release hold' : 'Remove window'}
-                            aria-label={`Remove ${a.kind} ${fmt(a.start, c.timezone)}`}
-                            onClick={() =>
-                              run('release', { id: a.id }, 'Window released; requests recalculated')
-                            }
-                          >
-                            <X size={13} />
-                          </button>
-                        )}
-                        {'sourceEmailId' in a &&
-                          typeof a.sourceEmailId === 'string' &&
-                          a.sourceEmailId && (
-                            <button
-                              className="source-link"
-                              onClick={() => onEmail(String(a.sourceEmailId))}
-                            >
-                              Source email ↗
-                            </button>
-                          )}
-                      </div>
-                    ))}
-                    </details>
-                  )}
-                  {!av.some((a) => fmt(a.start, c.timezone, 'yyyy-MM-dd') === date) && (
-                    <div className="day-empty">No approved availability</div>
-                  )}
-                  <div className="day-slot-count">
-                    {slots.filter((s) => fmt(s.start, c.timezone, 'yyyy-MM-dd') === date).length}{' '}
-                    available {c.slotMinutes}-minute slots
-                  </div>
-                </div>
-              </section>
-            );
-          })}
-        </div>
+        <IssuerCalendar data={data} conferenceId={conferenceId} issuerId={selected} dates={days.map(d => format(d, 'yyyy-MM-dd'))} onOpenMeeting={onOpenMeeting} />
+        {canOperate(data.user) && av.length > 0 && <details className="issuer-cal-records">
+          <summary>Recorded availability <span>{av.length} windows · view sources or remove</span></summary>
+          <div className="issuer-cal-record-list">{[...av].sort((a, b) => a.start.localeCompare(b.start)).map(a => <div className="issuer-cal-record" key={a.id}>
+            <div><strong>{fmt(a.start, c.timezone, 'EEE, MMM d · h:mm a')} – {fmt(a.end, c.timezone, 'h:mm a')}</strong><small>{a.kind === 'Available' ? 'Approved availability' : a.kind}</small></div>
+            <div>{'sourceEmailId' in a && typeof a.sourceEmailId === 'string' && a.sourceEmailId && <button className="text-button" onClick={() => onEmail(String(a.sourceEmailId))}>Source email ↗</button>}
+            <button className="text-button" aria-label={`Remove ${a.kind} ${fmt(a.start, c.timezone)}`} onClick={() => run('release', { id: a.id }, 'Window released; requests recalculated')}><X size={14} /> Remove</button></div>
+          </div>)}</div>
+        </details>}
         <div className="table-footer">
           Last updated:{' '}
           {av.length
@@ -1211,40 +1138,4 @@ function BankerWeekCalendar({
 function formatHour(hour: number) {
   if (hour === 12) return '12 PM';
   return hour > 12 ? `${hour - 12} PM` : `${hour} AM`;
-}
-
-/** One resolved line per issuer-day: what is actually open, booked, blocked or held. */
-function DayTimeline({ segments, zone, label }: { segments: TimelineSegment[]; zone: string; label: (ref: string) => string }) {
-  if (!segments.length) return null;
-  const minutes = (d: Date) => Number(fmt(d.toISOString(), zone, 'H')) * 60 + Number(fmt(d.toISOString(), zone, 'm'));
-  const from = Math.min(8 * 60, ...segments.map((x) => minutes(x.start)));
-  const to = Math.max(19 * 60, ...segments.map((x) => minutes(x.end)));
-  const words: Record<TimelineKind, string> = { available: 'Open', meeting: 'Meeting', blocked: 'Not available', hold: 'Hold' };
-  return (
-    <div className="day-timeline">
-      <div className="dt-bar" aria-hidden>
-        {segments.map((x, i) => (
-          <span
-            key={i}
-            className={`dt-${x.kind}`}
-            style={{ left: `${((minutes(x.start) - from) / (to - from)) * 100}%`, width: `${((minutes(x.end) - minutes(x.start)) / (to - from)) * 100}%` }}
-          />
-        ))}
-      </div>
-      <ul>
-        {segments.map((x, i) => (
-          <li key={i} className={`dt-${x.kind}`}>
-            <i />
-            <strong>
-              {fmt(x.start.toISOString(), zone, 'h:mm')}–{fmt(x.end.toISOString(), zone, 'h:mm a')}
-            </strong>
-            <span>
-              {words[x.kind]}
-              {x.ref ? ` · ${label(x.ref)}` : ''}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
 }

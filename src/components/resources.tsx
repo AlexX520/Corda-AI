@@ -1,4 +1,5 @@
 'use client';
+import { canManageRooms } from '@/lib/roles';
 import { Select } from './ui/select-menu';
 import { useMemo, useState } from 'react';
 import { fromZonedTime } from 'date-fns-tz';
@@ -20,7 +21,7 @@ const levels = ['Must Attend', 'High Priority', 'Medium Priority', 'Low Priority
 
 /**
  * Rooms and coverage. Only the manager runs, approves and edits allocation; every banker (coordinators
- * included) sees the result, the rooms and the team's preferences, and sets their own preferences.
+ * included) sees the result and sets their preferences. Coordinators can also maintain rooms.
  */
 export function ResourceAllocationView({ data, conferenceId, run, canAllocate = false }: { data: AppState; conferenceId: string; run: Run; canAllocate?: boolean }) {
   const [tab, setTab] = useState<'preferences' | 'allocation' | 'cubes' | 'team' | 'syndicate'>('allocation');
@@ -71,19 +72,20 @@ export function ResourceAllocationView({ data, conferenceId, run, canAllocate = 
   }
   async function addCube() {
     if (!cubeName.trim()) return;
-    await run('saveMeetingCube', {
+    const added = await run('saveMeetingCube', {
       conferenceId, name: cubeName, capacity: cubeCapacity, location: conference.location, status: 'Active', restrictions: '',
       windows: conferenceDays.map((day) => ({ start: fromZonedTime(`${day}T09:00:00`, conference.timezone).toISOString(), end: fromZonedTime(`${day}T17:00:00`, conference.timezone).toISOString(), status: 'Available' })),
     }, 'Room added.');
-    setCubeName('');
+    if (added) setCubeName('');
   }
   return <>
     <div className="page-heading">
       <div><h1>Rooms and coverage</h1><p>Who covers each meeting and which room it is in · {unresolved} items need review</p></div>
       {canAllocate
         ? <Button onClick={() => run('optimizeConference', { conferenceId }, 'New allocation proposal generated.')}><Play size={16}/>Run allocation</Button>
-        : <span className="v5-viewonly">View only · allocation is run by the manager</span>}
+        : <span className="v5-viewonly">Allocation is run and approved by the head of desk</span>}
     </div>
+    <p className="muted-line">New meetings stay without a room unless one is chosen manually. The head of desk runs allocation for confirmed meetings when ready, typically 2–3 days before the conference. Review and approve the proposal to apply rooms and coverage to the schedule.</p>
     <div className="stats-grid resource-stats">
       <ResourceStat label="Fully allocated" value={complete} icon={<CheckCircle2 size={17}/>} />
       <ResourceStat label="Needs review" value={unresolved} icon={<SlidersHorizontal size={17}/>} />
@@ -105,7 +107,7 @@ export function ResourceAllocationView({ data, conferenceId, run, canAllocate = 
           <div className="chips">{list.map((p) => <span key={p.id} className={`lvl ${p.preferenceLevel === 'Must Attend' ? 'must' : p.preferenceLevel === 'Cannot Attend' ? 'cannot' : ''}`}>{n.issuer(p.issuerId)} · {p.preferenceLevel}</span>)}</div>
         </div>) : <Empty title="No preferences yet" description="Bankers can email the conference mailbox, e.g. “Ford must attend, prioritise Ally”." />}
       </div>}
-      {tab === 'allocation' && <AllocationReview data={data} conferenceId={conferenceId} proposals={proposals} latestRun={latestRun} run={run} canAllocate={canAllocate}/>} 
+      {tab === 'allocation' && <AllocationReview data={data} conferenceId={conferenceId} proposals={proposals} latestRun={latestRun} run={run} canAllocate={canAllocate}/>}
       {tab === 'preferences' && <div className="resource-split">
         <section><div className="resource-section-title"><div><h3>Issuer preferences</h3></div></div>
           <div className="preference-list">{data.issuers.map((issuer) => <div key={issuer.id}><span className="issuer-dot" style={{background: issuer.color}}/><strong>{issuer.name}</strong><Select value={prefs[issuer.id] || 'No Preference'} onChange={(e) => setPrefs({...prefs, [issuer.id]: e.target.value})}>{levels.map((level) => <option key={level} disabled={level !== (prefs[issuer.id] || 'No Preference') && PREFERENCE_LIMITS[level] !== undefined && Object.values(prefs).filter((x) => x === level).length >= PREFERENCE_LIMITS[level]}>{level}</option>)}</Select></div>)}</div>
@@ -121,7 +123,7 @@ export function ResourceAllocationView({ data, conferenceId, run, canAllocate = 
         <section><div className="resource-section-title"><div><h3>Rooms</h3></div></div>
           <div className="cube-grid">{cubes.map((cube) => { const used = data.cubeAssignments.filter((a) => a.cubeId === cube.id).length; return <div className="cube-card" key={cube.id}><div><Boxes size={18}/><Badge>{cube.status}</Badge></div><strong>{cube.name}</strong><span>{cube.location}</span><small>Capacity {cube.capacity} · {used} approved meetings</small></div>})}</div>
         </section>
-        {canAllocate && <section><div className="resource-section-title"><div><h3>Add room</h3></div></div>
+        {canManageRooms(data.user) && <section><div className="resource-section-title"><div><h3>Add room</h3></div></div>
           <div className="form-grid"><Field label="Room name"><input value={cubeName} onChange={(e) => setCubeName(e.target.value)} placeholder="Room 6"/></Field><Field label="Capacity"><input type="number" min={1} value={cubeCapacity} onChange={(e) => setCubeCapacity(Number(e.target.value))}/></Field><Button onClick={addCube}>Add a room</Button></div>
         </section>}
       </div>}

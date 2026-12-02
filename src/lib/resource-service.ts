@@ -1,4 +1,5 @@
-import { isDesk } from './roles';
+import { assertRoomBooking } from './room-booking';
+import { canManageRooms, isDesk } from './roles';
 import { Prisma, User } from '@prisma/client';
 import { z } from 'zod';
 import { db } from './db';
@@ -195,6 +196,12 @@ export async function handleResourceCommand(user: User, type: string, input: unk
   if (type === 'saveBankerAvailability') {
     banker(user);
     const p = z.object({ conferenceId: z.string(), windows: z.array(intervalSchema) }).parse(input);
+    const conference = await db.conference.findUniqueOrThrow({ where: { id: p.conferenceId } });
+    for (const w of p.windows) {
+      if (new Date(w.start) >= new Date(w.end)) throw new Error('Availability end must be after its start.');
+      if (formatInTimeZone(new Date(w.start), conference.timezone, 'yyyy-MM-dd') < conference.startDate || formatInTimeZone(new Date(w.end), conference.timezone, 'yyyy-MM-dd') > conference.endDate)
+        throw new Error('Availability must be within the conference dates.');
+    }
     return db.$transaction(async (tx) => {
       const before = await tx.bankerAvailability.findMany({
         where: { conferenceId: p.conferenceId, bankerId: user.id },
@@ -218,6 +225,7 @@ export async function handleResourceCommand(user: User, type: string, input: unk
   }
 
   if (type === 'saveMeetingCube') {
+    if (!canManageRooms(user)) throw new Error('Only coordinators and managers can manage rooms.');
     banker(user);
     const p = z
       .object({
@@ -309,7 +317,7 @@ export async function handleResourceCommand(user: User, type: string, input: unk
     banker(user);
     const p = z.object({ conferenceId: z.string() }).parse(input);
     return db.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(817205)`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(817204)`;
       const inputs = await loadInputs(tx, p.conferenceId);
       const human = await humanizer(tx, p.conferenceId);
       const optimized = optimizeConference({
@@ -447,7 +455,7 @@ export async function handleResourceCommand(user: User, type: string, input: unk
     banker(user);
     const p = z.object({ id: z.string() }).parse(input);
     return db.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(817205)`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(817204)`;
       const run = await tx.allocationRun.findUniqueOrThrow({ where: { id: p.id } });
       if (run.runStatus !== 'Proposed') throw new Error('This allocation run has already been reviewed.');
       const proposals = await tx.allocationProposal.findMany({ where: { allocationRunId: run.id } });
@@ -549,6 +557,8 @@ export async function handleResourceCommand(user: User, type: string, input: unk
           },
         });
       }
+      // Check the final schedule, including retained rooms on skipped or stale meetings.
+      for (const meetingId of validMeetingIds) await assertRoomBooking(tx, meetingId);
       const approved = validMeetingIds.length;
       await tx.allocationRun.update({
         where: { id: run.id },

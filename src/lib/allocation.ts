@@ -66,11 +66,11 @@ const LEVEL_SCORE: Record<string, number> = {
   'Cannot Attend': Number.NEGATIVE_INFINITY,
 };
 
-function contains(window: Window, meeting: AllocationMeeting) {
+function contains(window: Window, meeting: Pick<AllocationMeeting, 'start' | 'end'>) {
   return +new Date(window.start) <= +new Date(meeting.start) && +new Date(window.end) >= +new Date(meeting.end);
 }
 
-export function isResourceAvailable(meeting: AllocationMeeting, windows: Window[]) {
+export function isResourceAvailable(meeting: Pick<AllocationMeeting, 'start' | 'end'>, windows: Window[]) {
   const available = windows.filter((w) => w.status === 'Available');
   const blocked = windows.filter((w) => w.status !== 'Available');
   return available.some((w) => contains(w, meeting)) && !blocked.some((w) => overlaps(w, meeting));

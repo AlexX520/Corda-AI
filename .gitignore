@@ -4,3 +4,11 @@ node_modules/
 .data/
 *.tsbuildinfo
 .DS_Store
+
+# Local credentials, runtime data and backups
+.env.*
+!.env.example
+.next*/
+node_modules*/
+*.log
+room-allocation-voice-transcript.txt
