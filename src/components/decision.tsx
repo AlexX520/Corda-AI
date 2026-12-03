@@ -328,11 +328,23 @@ export function EmailDecision({
   })();
   const clean = Boolean(check && !check.hard.length && !check.soft.length);
   const roomName = meeting?.location?.split('·')[0].trim();
+  // A moved meeting keeps its room only when nobody else has that room at the new time.
+  const roomTaken = (() => {
+    if (!meeting || !firstNew || op !== 'reschedule') return false;
+    const cube = data.cubeAssignments.find((a) => a.meetingId === meeting.id)?.cubeId;
+    if (!cube) return false;
+    const s = +new Date(firstNew.start), en = +new Date(firstNew.end);
+    return data.cubeAssignments.some((a) => {
+      if (a.cubeId !== cube || a.meetingId === meeting.id) return false;
+      const o = data.meetings.find((x) => x.id === a.meetingId);
+      return Boolean(o && o.status !== 'Cancelled' && +new Date(o.start) < en && +new Date(o.end) > s);
+    });
+  })();
   const okChips = done
     ? []
     : [
         ...(clean && firstNew && ['reschedule', 'add', 'confirm'].includes(op) ? ['Free for both sides', `Inside ${issuer}’s availability`] : []),
-        ...(clean && op === 'reschedule' && roomName ? [`${roomName} stays`] : []),
+        ...(clean && op === 'reschedule' && roomName ? [roomTaken ? `${roomName} is taken then · new room at allocation` : `${roomName} stays`] : []),
       ];
   const offered = (w: Extraction['windows'][number]) =>
     `${op === 'remove' ? 'Removes ' : op === 'reschedule' ? 'Moves to ' : op === 'replace' ? 'Only ' : e.category === 'New Meeting Request' ? (e.flexible ? 'Any time ' : 'Requested ') : 'Adds '}${windowLabel(w, zone)}`;
@@ -358,7 +370,7 @@ export function EmailDecision({
         <div className="related" role="note">
           {newer.map((x) => (
             <button key={x.id} className={`related-item newer ${x.suspicious ? 'danger' : ''}`} onClick={() => onOpenEmail?.(x.id)}>
-              <strong>{x.suspicious ? 'Suspicious message (not verified) from ' : 'Newer reply from '}{x.originalSenderName || x.sender}</strong> · {fmt(x.receivedAt, zone, 'EEE h:mm a')}:{' '}
+              <strong>{x.suspicious ? 'Suspicious message (not verified) from ' : 'Newer reply from '}{x.originalSenderName || x.sender}</strong> · {fmt(x.receivedAt, zone, 'MMM d · h:mm a')}:{' '}
               {x.proposals.map((p) => p.summary).join(' · ') || x.subject}
             </button>
           ))}
@@ -598,7 +610,7 @@ export function EmailDecision({
             {dupes.map((d) => (
               <p key={d.item.id}>
                 {n.investor(d.item.investorId)} already {d.kind === 'meeting' ? 'meets' : 'has a request with'} {n.issuer(d.item.issuerId)} ·{' '}
-                {fmt(d.item.start, zone, 'EEE h:mm a')} ({d.item.status.toLowerCase()})
+                {fmt(d.item.start, zone, 'MMM d · h:mm a')} ({d.item.status.toLowerCase()})
               </p>
             ))}
             <label className="check">
@@ -736,8 +748,8 @@ export function EmailDecision({
               <div className="consent-row answer-row">
                 {openReq && (
                   <p>
-                    This email answers the open request <b>{n.investor(openReq.investorId)} × {n.issuer(openReq.issuerId)}</b> ({fmt(openReq.start, zone, 'EEE h:mm a')}). Approving confirms it at{' '}
-                    <b>{fmt(newWindows[0].start, zone, 'EEE h:mm a')}</b> and closes the request.
+                    This email answers the open request <b>{n.investor(openReq.investorId)} × {n.issuer(openReq.issuerId)}</b> ({fmt(openReq.start, zone, 'MMM d · h:mm a')}). Approving confirms it at{' '}
+                    <b>{fmt(newWindows[0].start, zone, 'MMM d · h:mm a')}</b> and closes the request.
                   </p>
                 )}
                 <label className="check">
@@ -764,7 +776,7 @@ export function EmailDecision({
                 <Check size={14} />{' '}
                 {isNew && newWindows.length === 1
                   ? openReq
-                    ? `Confirm request at ${fmt(newWindows[0].start, zone, 'EEE h:mm a')}`
+                    ? `Confirm request at ${fmt(newWindows[0].start, zone, 'MMM d · h:mm a')}`
                     : confirmNow
                       ? 'Confirm meeting'
                       : 'Create request'

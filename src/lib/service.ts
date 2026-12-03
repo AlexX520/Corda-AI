@@ -1,4 +1,4 @@
-import { assertRoomBooking } from './room-booking';
+import { assertRoomBooking, roomClash } from './room-booking';
 import { ALLOCATION_COMMANDS, canAllocate, canOperate, isDesk, SELF_SERVICE_COMMANDS } from './roles';
 import { Prisma, User } from '@prisma/client';
 import { z } from 'zod';
@@ -510,14 +510,20 @@ async function confirmRequest(
     data: { status: 'Resolved' },
   });
   await makeConfirmationDraft(tx, user, m.id);
-  await notifyRequest(tx, user, r, `confirmed for ${formatInTimeZone(m.start, (await tx.conference.findUniqueOrThrow({ where: { id: m.conferenceId } })).timezone, 'EEE h:mm a')}`);
+  await notifyRequest(tx, user, r, `confirmed for ${formatInTimeZone(m.start, (await tx.conference.findUniqueOrThrow({ where: { id: m.conferenceId } })).timezone, 'MMM d · h:mm a')}`);
   await audit(tx, user, 'Meeting approved', 'Meeting', m.id, r, m);
   await refresh(tx, r.conferenceId);
   return m;
 }
 /** A moved meeting keeps its bankers and room, but they must be re-checked. */
 async function markResourcesForReview(tx: Tx, user: User, m: { id: string; conferenceId: string; issuerId: string; investorId: string }) {
-  await assertRoomBooking(tx, m.id);
+  // The old room may be taken at the new time: release it (allocation finds a new one) instead of
+  // blocking the move the issuer and investor already agreed to.
+  const lostRoom = await roomClash(tx, m.id);
+  if (lostRoom) {
+    await tx.meetingCubeAssignment.deleteMany({ where: { meetingId: m.id } });
+    await tx.meeting.update({ where: { id: m.id }, data: { location: '' } });
+  }
   await tx.meetingCoverageAssignment.updateMany({
     where: { meetingId: m.id },
     data: { assignmentStatus: 'Needs Review' },
@@ -533,7 +539,7 @@ async function markResourcesForReview(tx: Tx, user: User, m: { id: string; confe
       investorId: m.investorId,
       meetingId: m.id,
       type: 'Resource allocation',
-      title: 'Rescheduled meeting needs resource review',
+      title: lostRoom ? 'Moved meeting needs a new room' : 'Rescheduled meeting needs resource review',
       assignedTo: user.id,
       priority: 'High',
       recommendation: 'Re-run allocation to revalidate banker coverage and meeting cube availability.',
@@ -852,7 +858,7 @@ async function slotCheck(tx: Tx | typeof db, m: SlotInput) {
   const iss = (id: string) => issuers.find((i) => i.id === id)?.name || id;
   const inv = (id: string) => investors.find((i) => i.id === id)?.name || id;
   const who = (id: string) => users.find((u) => u.id === id)?.name || 'A banker';
-  const at = (d: Date) => formatInTimeZone(d, c.timezone, 'EEE h:mm a');
+  const at = (d: Date) => formatInTimeZone(d, c.timezone, 'MMM d · h:mm a');
   const others = (
     await tx.meeting.findMany({
       where: { conferenceId: m.conferenceId, status: 'Confirmed', ...(m.id ? { id: { not: m.id } } : {}) },
@@ -985,7 +991,7 @@ async function meetingCommand(user: User, type: string, input: unknown): Promise
         await makeConfirmationDraft(tx, user, m.id);
       }
       const summary = [
-        moved && `moved to ${formatInTimeZone(start, c.timezone, 'EEE h:mm a')}`,
+        moved && `moved to ${formatInTimeZone(start, c.timezone, 'MMM d · h:mm a')}`,
         changed.includes('room') && `room ${location || 'cleared'}`,
         changed.includes('bankers') && 'bankers changed',
         changed.includes('attendees') && `${p.attendees} attendees`,
@@ -1664,7 +1670,7 @@ export async function command(user: User, type: string, input: unknown): Promise
               data: { start: new Date(w.start), end: new Date(w.end), duration, sourceEmailId: email.id },
             });
             const m = await confirmRequest(tx, user, answered.id, '', email.id);
-            outcome = { kind: 'confirmed', meetingId: m?.id || null, text: `Meeting confirmed: ${names.investor(e.investorId)} × ${issuerName} ${formatInTimeZone(w.start, c.timezone, 'EEE h:mm a')}. The open request is closed.` };
+            outcome = { kind: 'confirmed', meetingId: m?.id || null, text: `Meeting confirmed: ${names.investor(e.investorId)} × ${issuerName} ${formatInTimeZone(w.start, c.timezone, 'MMM d · h:mm a')}. The open request is closed.` };
           }
           const dupes = answered ? [] : duplicatesFor(e, existingMeetings, existingRequests);
           if (dupes.length && !p.duplicateConfirmed)
@@ -1724,7 +1730,7 @@ export async function command(user: User, type: string, input: unknown): Promise
             if (!isAvailable(w, resourcesForRequest.windows, resourcesForRequest.busy))
               throw new Error('That time is not open for both sides. Pick an alternative or create the request only.');
             const m = await confirmRequest(tx, user, request.id, '', email.id);
-            outcome = { kind: 'confirmed', meetingId: m?.id || null, text: `Meeting confirmed: ${names.investor(e.investorId)} × ${issuer.name} ${formatInTimeZone(w.start, c.timezone, 'EEE h:mm a')}.` };
+            outcome = { kind: 'confirmed', meetingId: m?.id || null, text: `Meeting confirmed: ${names.investor(e.investorId)} × ${issuer.name} ${formatInTimeZone(w.start, c.timezone, 'MMM d · h:mm a')}.` };
           }
           }
         } else if (e.operation === 'inquiry') {
@@ -1872,7 +1878,7 @@ export async function command(user: User, type: string, input: unknown): Promise
             m.id,
             e.operation === 'cancel'
               ? 'Cancelled at the client’s request'
-              : `Moved to ${moved ? formatInTimeZone(moved.start, zone || 'America/New_York', 'EEE h:mm a') : 'a new time'}`,
+              : `Moved to ${moved ? formatInTimeZone(moved.start, zone || 'America/New_York', 'MMM d · h:mm a') : 'a new time'}`,
           );
           await audit(
             tx,
@@ -1897,7 +1903,7 @@ export async function command(user: User, type: string, input: unknown): Promise
           outcome = {
             kind: e.operation === 'cancel' ? 'cancelled' : 'moved',
             meetingId: m.id,
-            text: e.operation === 'cancel' ? 'Meeting cancelled.' : `Meeting moved to ${moved ? formatInTimeZone(moved.start, zone || 'America/New_York', 'EEE h:mm a') : 'the new time'}.`,
+            text: e.operation === 'cancel' ? 'Meeting cancelled.' : `Meeting moved to ${moved ? formatInTimeZone(moved.start, zone || 'America/New_York', 'MMM d · h:mm a') : 'the new time'}.`,
           };
         }
         for (const w of blocks) {
@@ -2345,6 +2351,32 @@ export async function command(user: User, type: string, input: unknown): Promise
     // The wipe clears the audit trail, so the reset itself is the first entry of the new one.
     await db.auditLog.create({ data: { actorId: user.id, action: 'Demo reset to today', entityType: 'Conference', entityId: 'abs-east', createdAt: at, note: summary.split('\n').pop() || null } });
     return { ok: true, summary };
+  }
+  if (type === 'demoClearInbox') {
+    // Demo mode only: start the Outlook demo from an empty inbox. Meetings, requests and
+    // availability stay; every email and what Corda read from it goes, and linked mailboxes are
+    // read again from the start on the next sync.
+    if (process.env.DEMO_MODE !== 'true') throw new Error('Only available in demo mode.');
+    if (!canOperate(user)) throw new Error('Forbidden');
+    z.object({ confirm: z.literal('CLEAR') }).parse(input);
+    const out = await db.$transaction(async (tx) => {
+      // Open sales requests go too, so the Inbox really starts empty.
+      const open = await tx.meetingRequest.findMany({ where: { status: { notIn: ['Confirmed', 'Cancelled'] } }, select: { id: true } });
+      await tx.draft.deleteMany({ where: { requestId: { in: open.map((r) => r.id) } } });
+      await tx.meetingRequest.deleteMany({ where: { id: { in: open.map((r) => r.id) } } });
+      const actions = await tx.action.deleteMany({ where: { OR: [{ emailId: { not: null } }, { requestId: { in: open.map((r) => r.id) } }, { status: { in: ['Open', 'Acknowledged', 'In Progress', 'Waiting'] } }] } });
+      await tx.draft.deleteMany({ where: { emailId: { not: null } } });
+      await tx.notification.deleteMany({ where: { emailId: { not: null } } });
+      await tx.proposal.deleteMany({});
+      const emails = await tx.email.deleteMany({});
+      await tx.availability.updateMany({ where: { sourceEmailId: { not: null } }, data: { sourceEmailId: null } });
+      await tx.meetingRequest.updateMany({ where: { sourceEmailId: { not: null } }, data: { sourceEmailId: null } });
+      await tx.meeting.updateMany({ where: { sourceEmailId: { not: null } }, data: { sourceEmailId: null } });
+      await tx.outlookAccount.updateMany({ data: { deltaLink: null, lastSyncAt: null, lastSyncCount: 0, lastError: null } });
+      return { emails: emails.count, actions: actions.count };
+    }, { timeout: 30000, maxWait: 10000 });
+    await db.auditLog.create({ data: { actorId: user.id, action: 'Demo inbox cleared', entityType: 'Conference', entityId: 'abs-east', note: `${out.emails} emails removed` } });
+    return { ok: true, ...out };
   }
   if (type === 'ping') return { ok: true }; // lets the client refresh after a batch of direct calls
   if (type === 'llmCheck') {
@@ -2888,7 +2920,7 @@ function requestReason(
   if (!windows.length) return `${n.issuer(r.issuerId)} has not sent availability yet.`;
   const clash = busy.find((b) => overlaps(b, r));
   if (clash && 'investorId' in clash && clash.issuerId && clash.investorId)
-    return `${n.issuer(clash.issuerId)} already meets ${n.investor(clash.investorId)} ${formatInTimeZone(clash.start, zone, 'EEE h:mm a')}.`;
+    return `${n.issuer(clash.issuerId)} already meets ${n.investor(clash.investorId)} ${formatInTimeZone(clash.start, zone, 'MMM d · h:mm a')}.`;
   if (clash) return `${n.issuer(r.issuerId)} marked that time as ${(clash.kind || 'blocked').toLowerCase()}.`;
   if (!isAvailable(r, windows, [])) return `Outside ${n.issuer(r.issuerId)}'s availability.`;
   return '';

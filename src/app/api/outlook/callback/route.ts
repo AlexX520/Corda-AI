@@ -1,7 +1,6 @@
 import { db } from '@/lib/db';
 import { redirectUri, takeAuth } from '@/lib/graph';
-import { command } from '@/lib/service';
-import { connectOutlook, syncOutlook } from '@/lib/outlook-service';
+import { connectOutlook } from '@/lib/outlook-service';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 export async function GET(req: Request) {
@@ -20,7 +19,7 @@ export async function GET(req: Request) {
     if (!pending || !code) return back('error', 'Sign-in expired. Try Connect Outlook again.');
     const user = await db.user.findUniqueOrThrow({ where: { id: pending.userId } });
     await connectOutlook(user.id, code, pending.verifier);
-    await syncOutlook(user, (input) => command(user, 'ingest', input)).catch(() => undefined);
+    // The browser reads the inbox next, a few emails at a time, with a progress panel.
     return back('connected');
   } catch (e) {
     return back('error', e instanceof Error ? e.message : 'Could not connect Outlook.');

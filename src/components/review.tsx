@@ -176,11 +176,11 @@ export function EmailReview({
   const fromTo = (p: (typeof asks)[number]) => {
     const e = p.extraction as unknown as Extraction;
     const target = e?.windows?.find((w) => w.kind === 'availability');
-    const t = (v: string) => fmt(v, zone, 'EEE h:mm a');
+    const t = (v: string) => fmt(v, zone, 'MMM d · h:mm a');
     if (e?.operation === 'cancel') return { from: e.referenceTime ? t(e.referenceTime) : '', to: 'Cancelled', strike: true, bad: true };
     if (e?.operation === 'reschedule') return { from: e.referenceTime ? t(e.referenceTime) : '', to: target ? t(target.start) : 'New time?', strike: false, bad: false };
     if (e?.category === 'New Meeting Request' || e?.operation === 'confirm') return { from: e.operation === 'confirm' ? 'Requested' : 'New', to: target ? t(target.start) : 'Time?', strike: false, bad: false };
-    if (e?.operation === 'add' || e?.operation === 'replace') return { from: 'Availability', to: target ? `${fmt(target.start, zone, 'EEE h:mm')}–${fmt(target.end, zone, 'h:mm a')}` : '', strike: false, bad: false };
+    if (e?.operation === 'add' || e?.operation === 'replace') return { from: 'Availability', to: target ? `${fmt(target.start, zone, 'MMM d · h:mm')}–${fmt(target.end, zone, 'h:mm a')}` : '', strike: false, bad: false };
     return { from: '', to: '', strike: false, bad: false };
   };
   const sender = email.originalSenderName || email.originalSender || email.sender;

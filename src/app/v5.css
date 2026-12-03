@@ -2772,3 +2772,29 @@ a.v5-kpi:hover { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12); }
 .availability-slot input { padding: 8px; border: 1px solid #ddd; border-radius: 6px; background: white; max-width: 100%; }
 .available-label { color: #26784b; }
 .availability-conflicts { background: #fff8e9; padding: 16px; border-radius: 10px; }
+
+/* Outlook sync progress (Dec 3): Corda reads the linked inbox a couple of emails at a time. */
+.ol-sync-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; background: rgba(20, 20, 18, 0.28); backdrop-filter: blur(2px); }
+.ol-sync { width: min(560px, calc(100vw - 32px)); background: #fff; border-radius: 16px; padding: 22px 22px 18px; box-shadow: 0 30px 80px rgba(0,0,0,0.22), 0 0 0 1px rgba(0,0,0,0.06); }
+.ol-sync-head { display: flex; align-items: center; gap: 12px; }
+.ol-sync-head strong { display: block; font-size: 17px; letter-spacing: -0.01em; }
+.ol-sync-head span { display: block; font-size: 13px; color: var(--muted, #8a8a85); font-family: 'Geist Mono', ui-monospace, monospace; }
+.ol-sync-mark { width: 30px; height: 30px; border-radius: 15px; background: #111; color: #fff; display: grid; place-items: center; flex: none; }
+.ol-sync-bar { margin: 18px 0 10px; height: 6px; border-radius: 3px; background: #ededea; overflow: hidden; }
+.ol-sync-bar span { display: block; height: 100%; background: #111; border-radius: 3px; transition: width 0.5s ease; }
+.ol-sync-count { display: flex; justify-content: space-between; font-size: 13px; color: #55554f; font-variant-numeric: tabular-nums; }
+.ol-sync-count .warn { color: #E8590C; }
+.ol-sync-live { display: inline-flex; align-items: center; gap: 7px; color: #8a8a85; }
+.ol-sync-live::before { content: ''; width: 7px; height: 7px; border-radius: 4px; background: #111; animation: olpulse 1s ease-in-out infinite; }
+@keyframes olpulse { 50% { opacity: 0.2; } }
+.ol-sync-list { list-style: none; margin: 14px 0 0; padding: 0; max-height: 300px; overflow: auto; border-top: 1px solid #efefec; }
+.ol-sync-list li { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 9px 2px; border-bottom: 1px solid #f2f2ef; font-size: 13.5px; animation: olin 0.35s ease both; }
+.ol-sync-list li .ic { width: 18px; height: 18px; border-radius: 9px; display: grid; place-items: center; background: #111; color: #fff; }
+.ol-sync-list li.skipped .ic { background: #e4e4e0; color: #8a8a85; }
+.ol-sync-list li.skipped .sub { color: #9a9a95; }
+.ol-sync-list .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ol-sync-list .tags { display: flex; gap: 6px; }
+.ol-sync-list em { font-style: normal; font-size: 11.5px; font-weight: 500; padding: 3px 8px; border-radius: 999px; background: #f1f1ee; color: #3a3a37; }
+.ol-sync-list small { font-size: 11.5px; color: #9a9a95; }
+@keyframes olin { from { opacity: 0; transform: translateY(-6px); } }
+.ol-sync-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

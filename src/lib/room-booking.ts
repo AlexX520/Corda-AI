@@ -1,6 +1,16 @@
 import type { Prisma } from '@prisma/client';
 import { formatInTimeZone } from 'date-fns-tz';
 
+/** True when the meeting's room is booked by another meeting at (or within the buffer of) its time. */
+export async function roomClash(tx: Prisma.TransactionClient, meetingId: string) {
+  try {
+    await assertRoomBooking(tx, meetingId);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /** Call inside the shared scheduling transaction, after its final assignments are written. */
 export async function assertRoomBooking(tx: Prisma.TransactionClient, meetingId: string) {
   const assignment = await tx.meetingCubeAssignment.findUnique({ where: { meetingId } });

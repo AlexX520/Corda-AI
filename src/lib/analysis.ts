@@ -138,7 +138,9 @@ export async function analyse(p: AnalyseInput, deps: AnalyseDeps) {
   const isForward = Boolean(
     forwarded &&
     inner &&
-    inner.status !== 'internal' &&
+    // A colleague's email forwarded by a colleague is just internal mail; forwarded from outside
+    // (e.g. a test mailbox), the colleague's message is still the source.
+    (inner.status !== 'internal' || outer.status !== 'internal') &&
     (outer.status === 'internal' || (note.length < 400 && forwardCue)),
   );
   const client = isForward ? inner! : outer;

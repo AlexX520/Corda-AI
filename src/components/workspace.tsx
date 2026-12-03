@@ -51,6 +51,7 @@ import { Avatar, Badge, Empty, Field, fmt, names, Run } from './shared';
 import { EmailForm, RequestForm } from './forms';
 import { DraftEditor, EmailReview, type Compose } from './review';
 import { Sheet } from './ui/sheet';
+import { OutlookSyncPanel, type SyncState } from './outlook-sync';
 import { RequestDecision } from './decision';
 import { AvailabilityView, PlannerView, RequestDetail, RequestsView, requestStatus } from './views';
 import { ResourceAllocationView } from './resources';
@@ -141,6 +142,8 @@ export function Workspace() {
     [page, setPage] = useState('overview'),
     [askOpen, setAskOpen] = useState(false),
     [resetOpen, setResetOpen] = useState(false),
+    [sync, setSync] = useState<SyncState | null>(null),
+    [clearArmed, setClearArmed] = useState(false),
     [resetText, setResetText] = useState(''),
     [conferenceId, setConferenceId] = useState('abs-east'),
     [search, setSearch] = useState(''),
@@ -214,13 +217,14 @@ export function Workspace() {
     const q = new URLSearchParams(location.search);
     const state = q.get('outlook');
     if (!state) return;
-    setToast(
-      state === 'connected'
-        ? { message: 'Outlook connected. New conference emails are in Email reviews.' }
-        : { message: q.get('message') || 'Outlook sign-in did not finish.', error: true },
-    );
-    navigate('settings');
     history.replaceState(null, '', location.pathname);
+    if (state === 'connected') {
+      navigate('queue');
+      setTimeout(() => void syncOutlook(), 400);
+      return;
+    }
+    setToast({ message: q.get('message') || 'Outlook sign-in did not finish.', error: true });
+    navigate('settings');
   }, []);
   // Deep links: the URL reflects the page and the open item (?page=queue&email=<id>,
   // ?meeting=<id>, ?request=<id>); the browser's back and forward buttons walk through them.
@@ -268,7 +272,7 @@ export function Workspace() {
   useEffect(() => {
     if (!outlookLinked) return;
     const t = setInterval(() => {
-      void fetch('/api/outlook/sync', { method: 'POST' })
+      void fetch('/api/outlook/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ limit: 5 }) })
         .then((r) => (r.ok ? reload() : undefined))
         .catch(() => {});
     }, 120000);
@@ -300,25 +304,33 @@ export function Workspace() {
       setBusy(false);
     }
   };
+  /** Read the linked inbox a couple of emails at a time, showing each one as Corda files it. */
   async function syncOutlook() {
-    setBusy(true);
+    if (sync && !sync.finished && !sync.error) return;
+    const mailbox = data?.outlook?.email || 'Outlook';
+    let state: SyncState = { mailbox, total: null, items: [], finished: false, error: null };
+    setSync(state);
+    const done: string[] = [];
     try {
-      const r = await fetch('/api/outlook/sync', { method: 'POST' });
-      const out = await r.json();
-      if (!r.ok) throw new Error(out.error);
-      await reload();
-      setToast({
-        message: out.imported
-          ? `${out.imported} new conference email${out.imported === 1 ? '' : 's'} ready to review`
-          : 'Inbox is up to date',
-      });
+      for (let round = 0; round < 60; round++) {
+        const r = await fetch('/api/outlook/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ limit: 2, done }) });
+        const out = await r.json();
+        if (!r.ok) throw new Error(out.error);
+        done.push(...out.items.map((i: { id: string }) => i.id));
+        state = { ...state, total: state.total ?? out.total, items: [...state.items, ...out.items] };
+        setSync(state);
+        await reload();
+        if (!out.remaining) break;
+      }
+      state = { ...state, total: state.total ?? state.items.length, finished: true };
+      setSync(state);
     } catch (e) {
-      setToast({ message: e instanceof Error ? e.message : 'Outlook sync failed', error: true });
-    } finally {
-      setBusy(false);
+      setSync({ ...state, error: e instanceof Error ? e.message : 'Outlook sync failed' });
     }
   }
   function navigate(id: string) {
+    // Leaving the Inbox closes the email that was open there (otherwise it pops up as a drawer on the next page).
+    if (id !== 'queue' && id !== 'inbox' && id !== 'drafts') setReview(null);
     if (id === 'inbox') {
       setPage('queue');
       setQueueSection('emails');
@@ -917,7 +929,7 @@ export function Workspace() {
           )}
           {page === 'settings' && banker && <AiModelPanel data={data} />}
           {page === 'settings' && banker && !viewer && <SenderContacts data={data} run={run} />}
-          {page === 'settings' && manager && data.demo && (
+          {page === 'settings' && canOperate(data.user) && data.demo && (
             <div className="panel settings-panel">
               <h3>Demo data</h3>
               <p className="muted">
@@ -925,7 +937,17 @@ export function Workspace() {
                 history. Everything entered in the demo so far is deleted (users and Outlook links are kept).
               </p>
               <div className="dc-actions">
-                <Button variant="destructive" onClick={() => setResetOpen(true)}>Reset demo to today…</Button>
+                {manager && <Button variant="destructive" onClick={() => setResetOpen(true)}>Reset demo to today…</Button>}
+                <Button
+                  variant="outline"
+                  onClick={async () => {
+                    if (!clearArmed) return setClearArmed(true);
+                    setClearArmed(false);
+                    await run('demoClearInbox', { confirm: 'CLEAR' }, 'Inbox cleared. Connect or sync Outlook to read it again.');
+                  }}
+                >
+                  {clearArmed ? 'Click again to clear every email' : 'Start from an empty inbox'}
+                </Button>
               </div>
             </div>
           )}
@@ -964,6 +986,16 @@ export function Workspace() {
           open
           close={() => setRequestOpen(false)}
           run={run}
+        />
+      )}
+      {sync && (
+        <OutlookSyncPanel
+          state={sync}
+          onClose={() => setSync(null)}
+          onOpenInbox={() => {
+            setSync(null);
+            navigate('queue');
+          }}
         />
       )}
       {reviewEmail && !(page === 'queue' && queueSection === 'tasks' && !classic && banker) && (
@@ -1926,7 +1958,7 @@ function entityLabel(a: AppState['auditLogs'][number], data: AppState) {
   const zone = data.conferences[0]?.timezone;
   const meeting = (id: string) => {
     const m = data.meetings.find((x) => x.id === id);
-    return m ? `${n.issuer(m.issuerId)} × ${n.investor(m.investorId)} · ${fmt(m.start, zone, 'EEE h:mm a')}` : 'Meeting';
+    return m ? `${n.issuer(m.issuerId)} × ${n.investor(m.investorId)} · ${fmt(m.start, zone, 'MMM d · h:mm a')}` : 'Meeting';
   };
   switch (a.entityType) {
     case 'Meeting':
