@@ -52,7 +52,7 @@ export function SenderContacts({ data, run }: { data: AppState; run: Run }) {
           ))}
         </ul>
       ) : (
-        <p className="empty">No extra addresses yet.</p>
+        <p className="no-addr">No extra addresses yet.</p>
       )}
       <div className="add">
         <input aria-label="Sender address" type="email" placeholder="name@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />

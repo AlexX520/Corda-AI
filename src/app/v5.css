@@ -2238,7 +2238,7 @@ button.v5-kpi:hover {
 .v5-senders .co em { font-style: normal; font-weight: 400; font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
 .v5-senders .rm { margin-left: auto; display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
 .v5-senders .rm:hover { background: #f4f4f5; color: var(--ink); }
-.v5-senders .empty { margin: 0; font-size: 13px; color: var(--muted); }
+.v5-senders .no-addr { margin: 0; font-size: 13px; color: var(--muted); }
 .v5-senders .add { display: grid; grid-template-columns: minmax(0, 1fr) 220px auto; gap: 8px; align-items: center; margin-top: 2px; }
 .v5-senders .add input { height: 38px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; font: inherit; font-size: 14px; color: var(--ink); background: #fff; min-width: 0; }
 .v5-senders .add input:focus { outline: none; border-color: #c4c4bf; box-shadow: 0 0 0 3px rgba(17, 17, 17, 0.08); }
