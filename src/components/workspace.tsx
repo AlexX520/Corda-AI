@@ -938,8 +938,9 @@ export function Workspace() {
             <div className="panel settings-panel">
               <h3>Demo data</h3>
               <p className="muted">
-                Moves the demo onto today: ABS East runs yesterday → tomorrow with fresh meetings, queue items and
-                history. Everything entered in the demo so far is deleted (users and Outlook links are kept).
+                {manager
+                  ? 'Reset rebuilds the demo around today: fresh meetings, inbox and history. Everything entered so far is deleted; users and Outlook links stay.'
+                  : 'Start from an empty inbox to show Corda reading a linked Outlook mailbox. Meetings stay; emails and open requests are removed.'}
               </p>
               <div className="dc-actions">
                 {manager && <Button variant="destructive" onClick={() => setResetOpen(true)}>Reset demo to today…</Button>}
