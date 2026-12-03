@@ -109,7 +109,7 @@ test('open work: "how many requests today" counts open requests and emails waiti
   const deps = { history, historySince };
   const a = await answerQuestion('how many request today', withReqs, deps);
   assert.equal(a.pattern, 'open-work');
-  assert.equal(a.answer[0], '1 new meeting request today, 1 new email to review.');
+  assert.equal(a.answer[0], '1 new meeting request today (1 from sales, 0 by email) · 1 new email to review.');
   assert.match(a.answer[1], /^1 meeting request open at /);
   const w = await answerQuestion('What is waiting for review?', withReqs, deps);
   assert.equal(w.pattern, 'open-work');

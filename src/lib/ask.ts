@@ -36,7 +36,7 @@ export type AskSnapshot = {
   coverage: { meetingId: string; bankerId: string }[];
   rooms: { meetingId: string; cubeId: string }[];
   cubes: { id: string; name: string; capacity?: number }[];
-  emails: { id: string; subject: string; issuerId: string | null; investorId: string | null; status: string; receivedAt: Date; conferenceId?: string | null }[];
+  emails: { id: string; subject: string; issuerId: string | null; investorId: string | null; status: string; receivedAt: Date; conferenceId?: string | null; kinds?: string[] }[];
   /** The event selected in the app; used when the question names none. */
   conferenceId?: string;
   availability: { issuerId: string; conferenceId: string; start: Date; end: Date; kind: string }[];
@@ -158,10 +158,11 @@ export async function answerQuestion(question: string, s: AskSnapshot, deps: Ask
     const since =
       unit === 'today' ? new Date(`${dayOf(s.now)}T00:00:00`) : new Date(+s.now - n * (unit.startsWith('min') ? 60000 : unit === 'day' ? 86400000 : 3600000));
     const rows = (await deps.historySince(since)).filter((r) => !r.meetingId || s.meetings.some((m) => m.id === r.meetingId && visible(m)) || desk);
-    const what = unit === 'today' ? 'today' : `in the last ${n} ${unit}${n === 1 ? '' : 's'}`;
+    const unitWord = unit.startsWith('min') ? 'minute' : unit === 'day' ? 'day' : 'hour';
+    const what = unit === 'today' ? 'today' : n === 1 ? `in the last ${unitWord}` : `in the last ${n} ${unitWord}s`;
     return {
       pattern: 'recent',
-      answer: rows.length ? [`${rows.length} change${rows.length === 1 ? '' : 's'} ${what}:`, ...rows.slice(0, 12).map((r) => `${formatInTimeZone(new Date(r.createdAt), zone, 'h:mm a')} — ${r.action}${r.subject ? `: ${r.subject}` : ''} (${r.actor})${r.note ? ` “${r.note}”` : ''}`)] : [`Nothing changed ${what}.`],
+      answer: rows.length ? [`${rows.length} change${rows.length === 1 ? '' : 's'} ${what}:`, ...rows.slice(0, 12).map((r) => `${formatInTimeZone(new Date(r.createdAt), zone, 'MMM d · h:mm a')} — ${r.action}${r.subject ? `: ${r.subject}` : ''} (${r.actor})${r.note ? ` “${r.note}”` : ''}`)] : [`Nothing changed ${what}.`],
       sources: rows.slice(0, 12).map((r) => ({ kind: 'history' as const, id: r.id, label: `${r.action} · ${r.actor}` })),
     };
   }
@@ -177,7 +178,7 @@ export async function answerQuestion(question: string, s: AskSnapshot, deps: Ask
     const who = [...named.issuerIds.map((i) => name(s.issuers, i)), ...named.investorIds.map((i) => name(s.investors, i))].join(' / ') || 'the desk';
     return {
       pattern: 'emails',
-      answer: list.length ? [`${list.length} ${openOnly ? 'open ' : ''}email${list.length === 1 ? '' : 's'} about ${who}:`, ...list.slice(0, 10).map((e) => `${formatInTimeZone(e.receivedAt, zone, 'MMM d · h:mm a')} — ${e.subject} (${e.status.toLowerCase()})`)] : [`No ${openOnly ? 'open ' : ''}emails about ${who}.`],
+      answer: list.length ? [`${list.length} ${openOnly ? 'open ' : ''}email${list.length === 1 ? '' : 's'}${who === 'the desk' ? '' : ` about ${who}`}:`, ...list.slice(0, 10).map((e) => `${formatInTimeZone(e.receivedAt, zone, 'MMM d · h:mm a')} — ${e.subject} (${e.status.toLowerCase()})`)] : [`No ${openOnly ? 'open ' : ''}emails about ${who}.`],
       sources: list.slice(0, 10).map((e) => ({ kind: 'email' as const, id: e.id, label: e.subject })),
     };
   }
@@ -192,17 +193,30 @@ export async function answerQuestion(question: string, s: AskSnapshot, deps: Ask
       .filter((r) => desk || r.salespersonId === s.user.id)
       .filter((r) => (!named.issuerIds.length || named.issuerIds.includes(r.issuerId)) && (!named.investorIds.length || named.investorIds.includes(r.investorId)))
       .sort((a, b) => +b.createdAt - +a.createdAt);
-    const mail = desk ? s.emails.filter((e) => ['Pending review', 'Clarification requested'].includes(e.status) && (!e.conferenceId || e.conferenceId === conf?.id)) : [];
+    const mail = desk
+      ? s.emails.filter((e) => ['Pending review', 'Clarification requested'].includes(e.status) && (!e.conferenceId || e.conferenceId === conf?.id) && (!named.issuerIds.length || named.issuerIds.includes(e.issuerId || '')) && (!named.investorIds.length || named.investorIds.includes(e.investorId || '')))
+      : [];
     const fresh = <T extends { createdAt?: Date; receivedAt?: Date }>(x: T) => dayOf((x.createdAt || x.receivedAt)!) === since;
-    const newReqs = reqs.filter(fresh), newMail = mail.filter(fresh);
+    // A meeting request can come from sales (the portal) or straight from an email.
+    const asksMeeting = (e: { kinds?: string[] }) => (e.kinds || []).some((k) => /new meeting|request/i.test(k));
+    const mailReqs = mail.filter(asksMeeting);
+    const newReqs = reqs.filter(fresh), newMail = mail.filter(fresh), newMailReqs = mailReqs.filter(fresh);
     const when = since === today ? 'today' : `on ${dayLabel(since)}`;
+    const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+    const split = (a: number, b: number) => (desk && a + b ? ` (${a} from sales, ${b} by email)` : '');
     const answer: string[] = [];
-    if (onlyNew) answer.push(`${newReqs.length} new meeting request${newReqs.length === 1 ? '' : 's'} ${when}${desk ? `, ${newMail.length} new email${newMail.length === 1 ? '' : 's'} to review` : ''}.`);
-    answer.push(`${reqs.length} meeting request${reqs.length === 1 ? '' : 's'} open at ${conf?.name}${desk ? ` · ${mail.length} email${mail.length === 1 ? '' : 's'} waiting for review` : ''}.`);
+    if (onlyNew) {
+      answer.push(`${plural(newReqs.length + newMailReqs.length, 'new meeting request')} ${when}${split(newReqs.length, newMailReqs.length)}${desk ? ` · ${plural(newMail.length, 'new email')} to review` : ''}.`);
+      if (!newReqs.length && !newMail.length) {
+        const last = [...reqs.map((r) => ({ at: r.createdAt, text: `${name(s.issuers, r.issuerId)} × ${name(s.investors, r.investorId)} request` })), ...mail.map((e) => ({ at: e.receivedAt, text: e.subject }))].sort((a, b) => +b.at - +a.at)[0];
+        if (last) answer.push(`Latest: ${last.text} · ${formatInTimeZone(last.at, zone, 'MMM d · h:mm a')}.`);
+      }
+    }
+    answer.push(`${plural(reqs.length + mailReqs.length, 'meeting request')} open at ${conf?.name}${split(reqs.length, mailReqs.length)}${desk ? ` · ${plural(mail.length, 'email')} waiting for review` : ''}.`);
     const shownReqs = (onlyNew && newReqs.length ? newReqs : reqs).slice(0, 8);
     for (const r of shownReqs)
       answer.push(`${name(s.issuers, r.issuerId)} × ${name(s.investors, r.investorId)} · ${r.status.toLowerCase()} · from ${name(s.users, r.salespersonId)}, ${formatInTimeZone(r.createdAt, zone, 'MMM d')}`);
-    if (desk && mail.length) answer.push('Emails and requests to review are on Today.');
+    if (desk && mail.length) answer.push('Emails and requests to review are in the Inbox.');
     return {
       pattern: 'open-work',
       answer,
@@ -295,6 +309,33 @@ export async function answerQuestion(question: string, s: AskSnapshot, deps: Ask
       sources: [
         ...meetings.map((m) => ({ kind: 'meeting' as const, id: m.id, label: label(m) })),
         ...shown.map((r) => ({ kind: 'history' as const, id: r.id, label: `${r.action} · ${r.actor}` })),
+      ],
+    };
+  }
+
+  // 1b. What changed for one company: "What changed for Santander?", "Any updates on Apollo?".
+  if ((named.issuerIds.length || named.investorIds.length) && /\b(changed?|changes|history|happened|moved?|updates?|latest|news|going on)\b/.test(lower)) {
+    const who = [...named.issuerIds.map((i) => name(s.issuers, i)), ...named.investorIds.map((i) => name(s.investors, i))].join(' / ');
+    const about = (x: { issuerId: string | null; investorId: string | null }) => named.issuerIds.includes(x.issuerId || '') || named.investorIds.includes(x.investorId || '');
+    const meetings = s.meetings.filter((m) => about(m) && visible(m) && (!conf || m.conferenceId === conf.id));
+    const rows = meetings.length ? await deps.history(meetings.map((m) => m.id)) : [];
+    const mails = desk ? s.emails.filter(about).sort((a, b) => +b.receivedAt - +a.receivedAt).slice(0, 4) : [];
+    const answer: string[] = [];
+    const confirmed = meetings.filter((m) => m.status === 'Confirmed').length;
+    answer.push(`${who}: ${meetings.length} meeting${meetings.length === 1 ? '' : 's'}${conf ? ` at ${conf.name}` : ''} (${confirmed} confirmed).`);
+    const shown = rows.slice(0, 8);
+    for (const r of shown) {
+      const m = meetings.find((x) => x.id === r.meetingId);
+      answer.push(`${formatInTimeZone(new Date(r.createdAt), zone, 'MMM d · h:mm a')} — ${m ? `${label(m)}: ` : ''}${r.action} by ${r.actor}${r.note ? ` (“${r.note}”)` : ''}.`);
+    }
+    for (const e of mails) answer.push(`Email ${formatInTimeZone(e.receivedAt, zone, 'MMM d · h:mm a')} — ${e.subject} (${e.status.toLowerCase()}).`);
+    if (!shown.length && !mails.length) answer.push(`No changes or emails are recorded for ${who}.`);
+    return {
+      pattern: 'company-history',
+      answer,
+      sources: [
+        ...shown.map((r) => ({ kind: 'history' as const, id: r.id, label: `${r.action} · ${r.actor}` })),
+        ...mails.map((e) => ({ kind: 'email' as const, id: e.id, label: e.subject })),
       ],
     };
   }

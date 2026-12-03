@@ -309,7 +309,9 @@ async function buildReply(tx: Tx | typeof db, user: User, emailId: string, opts:
   // A mailbox outside the bank that forwarded a client's email (e.g. a personal test inbox) is only a relay:
   // the reply goes back to the client who wrote it. A colleague's forward still goes back to the colleague.
   const relay = Boolean(email.originalSender) && outer.status !== 'internal' && client.status !== 'unverified';
-  const to = relay ? [email.originalSender!] : outer.status === 'unverified' ? [] : [email.sender];
+  // A forwarded email from an unknown or look-alike sender gets no recipient: nobody to reply to until the desk checks it.
+  const suspectRelay = Boolean(email.originalSender) && outer.status !== 'internal' && client.status === 'unverified';
+  const to = relay ? [email.originalSender!] : outer.status === 'unverified' || suspectRelay ? [] : [email.sender];
   const cc = outer.status === 'unverified'
     ? []
     : email.cc.filter((x) => x.toLowerCase() !== user.email.toLowerCase() && allowed.includes(domainOf(x)));
@@ -2219,7 +2221,7 @@ export async function command(user: User, type: string, input: unknown): Promise
       db.availability.findMany(),
       db.email.findMany({
         where: isDesk(user.role) ? { status: { not: 'Quarantined' } } : { OR: [{ sender: { equals: user.email, mode: 'insensitive' } }, { forwardedBy: { equals: user.email, mode: 'insensitive' } }, { cc: { has: user.email } }] },
-        select: { id: true, subject: true, issuerId: true, investorId: true, status: true, receivedAt: true, conferenceId: true },
+        select: { id: true, subject: true, issuerId: true, investorId: true, status: true, receivedAt: true, conferenceId: true, proposals: { select: { extraction: true } } },
         orderBy: { receivedAt: 'desc' },
         take: 300,
       }),
@@ -2234,7 +2236,7 @@ export async function command(user: User, type: string, input: unknown): Promise
         : new Set(meetings.filter((m) => clients.includes(m.investorId) || m.request?.salespersonId === user.id).map((m) => m.id));
     const base = await answerQuestion(
       p.question,
-      { now: now(), user, conferences, issuers, investors, users, meetings, coverage, rooms, cubes, availability, emails: emailRows, requests: requestRows, conferenceId: p.conferenceId, visibleMeetingIds },
+      { now: now(), user, conferences, issuers, investors, users, meetings, coverage, rooms, cubes, availability, emails: emailRows.map(({ proposals, ...e }) => ({ ...e, kinds: proposals.map((x) => String((x.extraction as { category?: string } | null)?.category || '')) })), requests: requestRows, conferenceId: p.conferenceId, visibleMeetingIds },
       {
         historySince: async (since) => {
           const rows = await db.auditLog.findMany({
@@ -2269,7 +2271,7 @@ export async function command(user: User, type: string, input: unknown): Promise
             actor: users.find((u) => u.id === r.actorId)?.name || 'System',
             // Sales see what happened, not the internal reasons.
             note: isDesk(user.role) ? r.note : null,
-            meetingId: r.meetingId,
+            meetingId: r.meetingId || (ids.includes(r.entityId) ? r.entityId : null),
           }));
         },
       },
