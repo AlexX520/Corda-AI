@@ -112,7 +112,7 @@ export function MeetingDrawer({
           )}
           {+new Date(meeting.end) <= +new Date(data.now) && <p className="dc-why">This meeting already took place.</p>}
           <h2>
-            {fmt(meeting.start, c.timezone, 'EEEE, MMM d · h:mm a')} –{' '}
+            {fmt(meeting.start, c.timezone, 'MMM d · h:mm a')} –{' '}
             {fmt(meeting.end, c.timezone, 'h:mm a')}
           </h2>
           <dl className="meeting-facts">

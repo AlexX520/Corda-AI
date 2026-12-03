@@ -298,7 +298,7 @@ export function MyDay({
               const isNew = !lastSeen || a.createdAt > lastSeen;
               return (
                 <button key={a.id} className={isNew ? 'new' : ''} onClick={() => (m ? onOpenMeeting(m.id) : onOpenAudit())}>
-                  <span className="t">{fmt(a.createdAt, zone, 'EEE h:mm a')}</span>
+                  <span className="t">{fmt(a.createdAt, zone, 'MMM d · h:mm a')}</span>
                   <strong>{a.action}</strong>
                   <span>
                     {m ? `${pair(m)} · ` : a.issuerId ? `${n.issuer(a.issuerId)} · ` : ''}

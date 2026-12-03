@@ -257,7 +257,7 @@ export async function GET(req: Request) {
       if (removed.length) {
         doc.moveDown(0.6).fontSize(9).fillColor('#a33a2b').text('Removed since last sent', 34, doc.y);
         for (const m of removed)
-          doc.fontSize(8).fillColor('#33453b').text(`${formatInTimeZone(m.start, c.timezone, 'EEE, MMM d h:mm a')} · ${counterpart(m)}${m.status === 'Cancelled' ? ' (cancelled)' : ''}`, 34, doc.y);
+          doc.fontSize(8).fillColor('#33453b').text(`${formatInTimeZone(m.start, c.timezone, 'MMM d · h:mm a')} · ${counterpart(m)}${m.status === 'Cancelled' ? ' (cancelled)' : ''}`, 34, doc.y);
       }
       doc.end();
       const pdf = await new Promise<Buffer>((resolve) => doc.on('end', () => resolve(Buffer.concat(chunks))));

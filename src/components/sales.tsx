@@ -199,7 +199,7 @@ export function SalesHome({
         '',
         `Here is your confirmed schedule for ${c.name} (${c.location}; times are ${zone.replace('_', ' ')}):`,
         '',
-        ...itinerary.map((m) => `• ${fmt(m.start, zone, 'EEE MMM d, h:mm a')}–${fmt(m.end, zone, 'h:mm a')}  ${n.issuer(m.issuerId)}${m.location ? ` — ${m.location}` : ''}`),
+        ...itinerary.map((m) => `• ${fmt(m.start, zone, 'MMM d · h:mm a')}–${fmt(m.end, zone, 'h:mm a')}  ${n.issuer(m.issuerId)}${m.location ? ` — ${m.location}` : ''}`),
         ...(itinerary.length ? [] : ['(No confirmed meetings yet.)']),
         '',
         'Let me know if anything needs to change.',

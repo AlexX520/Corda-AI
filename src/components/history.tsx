@@ -49,7 +49,7 @@ export function HistoryTimeline({ meetingId, requestId, timezone, onOpenEmail }:
           <div>
             <strong>{describe(r)}</strong>
             <small>
-              {r.actor} · {fmt(r.createdAt, timezone, 'EEE MMM d, h:mm a')}
+              {r.actor} · {fmt(r.createdAt, timezone, 'MMM d · h:mm a')}
             </small>
             {r.note && <em>“{r.note}”</em>}
             {r.emailId && onOpenEmail && (

@@ -113,7 +113,7 @@ export function compareSchedules(
   investors: Party[],
   zone: string,
 ): { matched: number; differences: Difference[] } {
-  const when = (iso: string) => formatInTimeZone(iso, zone, 'EEE MMM d, h:mm a');
+  const when = (iso: string) => formatInTimeZone(iso, zone, 'MMM d · h:mm a');
   const iname = (id: string) => issuers.find((x) => x.id === id)?.name || id;
   const vname = (id: string) => investors.find((x) => x.id === id)?.name || id;
   const used = new Set<string>();

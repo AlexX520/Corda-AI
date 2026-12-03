@@ -91,7 +91,7 @@ function actionWhen(a: Action, data: AppState): string | null {
 function whenLabel(a: Action, data: AppState, zone: string) {
   const x = askOf(a, data).extraction;
   if (!x) return null;
-  if (x.referenceTime) return fmt(x.referenceTime, zone, 'EEE, h:mm a');
+  if (x.referenceTime) return fmt(x.referenceTime, zone, 'MMM d · h:mm a');
   const w = [...(x.windows || [])].sort((p, q) => p.start.localeCompare(q.start))[0];
   return w ? windowLabel(w, zone, false) : null;
 }
@@ -217,7 +217,7 @@ export function Workspace() {
     const q = new URLSearchParams(location.search);
     const state = q.get('outlook');
     if (!state) return;
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', `${location.pathname}?page=${state === 'connected' ? 'queue' : 'settings'}`);
     if (state === 'connected') {
       navigate('queue');
       setTimeout(() => void syncOutlook(), 400);
@@ -269,9 +269,11 @@ export function Workspace() {
   }, [page, queueSection, scheduleSection, review, meetingId, sheetRequestId]);
   // Keep a linked inbox fresh while the workspace is open.
   const outlookLinked = Boolean(data?.outlook?.connected);
+  const syncing = useRef(false);
   useEffect(() => {
     if (!outlookLinked) return;
     const t = setInterval(() => {
+      if (syncing.current) return;
       void fetch('/api/outlook/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ limit: 5 }) })
         .then((r) => (r.ok ? reload() : undefined))
         .catch(() => {});
@@ -306,7 +308,8 @@ export function Workspace() {
   };
   /** Read the linked inbox a couple of emails at a time, showing each one as Corda files it. */
   async function syncOutlook() {
-    if (sync && !sync.finished && !sync.error) return;
+    if (syncing.current) return;
+    syncing.current = true;
     const mailbox = data?.outlook?.email || 'Outlook';
     let state: SyncState = { mailbox, total: null, items: [], finished: false, error: null };
     setSync(state);
@@ -317,7 +320,7 @@ export function Workspace() {
         const out = await r.json();
         if (!r.ok) throw new Error(out.error);
         done.push(...out.items.map((i: { id: string }) => i.id));
-        state = { ...state, total: state.total ?? out.total, items: [...state.items, ...out.items] };
+        state = { ...state, mailbox: out.mailbox || state.mailbox, total: state.total ?? out.total, items: [...state.items, ...out.items] };
         setSync(state);
         await reload();
         if (!out.remaining) break;
@@ -326,6 +329,8 @@ export function Workspace() {
       setSync(state);
     } catch (e) {
       setSync({ ...state, error: e instanceof Error ? e.message : 'Outlook sync failed' });
+    } finally {
+      syncing.current = false;
     }
   }
   function navigate(id: string) {
@@ -1210,7 +1215,7 @@ function DecisionStrip({
           const when = actionWhen(a, data);
           const issuer = n.issuer(a.issuerId);
           const investor = n.investor(a.investorId);
-          const what = askLine(a, data, zone) || (when ? fmt(when, zone, 'EEE, MMM d · h:mm a') : null);
+          const what = askLine(a, data, zone) || (when ? fmt(when, zone, 'MMM d · h:mm a') : null);
           const pos = askPosition(a, data);
           return (
             <button className={`decide-card kind-${kind.id}`} key={a.id} onClick={() => onClick(a)}>
@@ -1683,7 +1688,7 @@ function QueueView({
           </h3>
           <p>{summary}</p>
           <div className="decision-meta">
-            {when && <span><Clock3 size={12} /> {whenLabel(a, data, conference.timezone) || fmt(when, conference.timezone, 'EEE, h:mm a')}</span>}
+            {when && <span><Clock3 size={12} /> {whenLabel(a, data, conference.timezone) || fmt(when, conference.timezone, 'MMM d · h:mm a')}</span>}
             <span>
               {n.user(a.assignedTo)}
               {a.ccUserIds?.length ? ` · cc ${a.ccUserIds.map(n.user).join(', ')}` : ''}

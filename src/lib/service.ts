@@ -306,7 +306,10 @@ async function buildReply(tx: Tx | typeof db, user: User, emailId: string, opts:
   const outer = senderTrust(email.sender, { issuers, investors, internal });
   const client = senderTrust(email.originalSender || email.sender, { issuers, investors, internal });
   const perspective = client.issuerId ? 'issuer' : client.investorId ? 'investor' : 'other';
-  const to = outer.status === 'unverified' ? [] : [email.sender];
+  // A mailbox outside the bank that forwarded a client's email (e.g. a personal test inbox) is only a relay:
+  // the reply goes back to the client who wrote it. A colleague's forward still goes back to the colleague.
+  const relay = Boolean(email.originalSender) && outer.status !== 'internal' && client.status !== 'unverified';
+  const to = relay ? [email.originalSender!] : outer.status === 'unverified' ? [] : [email.sender];
   const cc = outer.status === 'unverified'
     ? []
     : email.cc.filter((x) => x.toLowerCase() !== user.email.toLowerCase() && allowed.includes(domainOf(x)));
@@ -723,7 +726,16 @@ async function ingestEmail(user: User, input: unknown) {
     throw new Error('This message has already been ingested.');
   const a = await analyseEmail(p);
   // Personal mail that has nothing to do with a conference is never stored.
-  if (p.skipUnrelated && a.asks.every((x) => x.category === 'Unrelated Email')) return null;
+  // A "general inquiry" that names no meeting, conference or company (e.g. a team lunch) counts as personal too.
+  if (p.skipUnrelated) {
+    const names = (await db.conference.findMany({ select: { name: true } })).map((c) => c.name.split(/\s+/)[0]).filter((x) => x.length > 2);
+    const text = `${p.subject}\n${p.body}`;
+    const aboutWork =
+      /\b(meet|meeting|meetings|conference|schedule|slot|slots|availab|room|investor|issuer|cancel|reschedul|move|calendar|agenda|attendee)/i.test(text) ||
+      names.some((n) => new RegExp(`\\b${n.replace(/[^\w]/g, '')}\\b`, 'i').test(text));
+    const personal = (x: { category: string }) => x.category === 'Unrelated Email' || (x.category === 'General Conference Inquiry' && !aboutWork);
+    if (a.asks.every(personal)) return null;
+  }
   return db.$transaction(async (tx) => {
     const mail = await tx.email.create({
       data: {
@@ -2732,6 +2744,10 @@ async function deliverDraft(
 ): Promise<{ mode: 'outlook' | 'simulated'; receipt: string }> {
   const token = await accessTokenFor(user.id);
   if (!token) return new SimulatedOutlook().deliver();
+  // Demo companies use reserved domains (.example, .demo…) that cannot receive mail: never send to them.
+  const reserved = (a: string) => /\.(example|demo|test|invalid|localhost)$/i.test(domainOf(a));
+  p = { ...p, to: p.to.filter((a) => !reserved(a)), cc: p.cc.filter((a) => !reserved(a)) };
+  if (!p.to.length) return new SimulatedOutlook().deliver();
   if (d.meetingId) {
     const m = await tx.meeting.findUniqueOrThrow({ where: { id: d.meetingId } });
     const [c, i, v] = await Promise.all([

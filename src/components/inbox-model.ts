@@ -317,5 +317,5 @@ export function sortItems(items: InboxItem[], mode: SortMode) {
 
 /** "2:04 PM" for today, "Thu" for other days. */
 export function shortWhen(iso: string, now: string, zone: string) {
-  return fmt(iso, zone, 'yyyy-MM-dd') === fmt(now, zone, 'yyyy-MM-dd') ? fmt(iso, zone, 'h:mm a') : fmt(iso, zone, 'EEE');
+  return fmt(iso, zone, 'yyyy-MM-dd') === fmt(now, zone, 'yyyy-MM-dd') ? fmt(iso, zone, 'h:mm a') : fmt(iso, zone, 'MMM d');
 }

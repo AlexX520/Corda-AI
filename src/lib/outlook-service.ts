@@ -73,7 +73,7 @@ export async function syncOutlook(
   user: User,
   ingest: (input: unknown) => Promise<unknown>,
   opts: { limit?: number; done?: string[] } = {},
-): Promise<{ imported: number; skipped: number; duplicates: number; remaining: number; total: number; items: SyncItem[] }> {
+): Promise<{ mailbox: string; imported: number; skipped: number; duplicates: number; remaining: number; total: number; items: SyncItem[] }> {
   const account = await db.outlookAccount.findUnique({ where: { userId: user.id } });
   if (!account) throw new Error('Connect Outlook first.');
   try {
@@ -114,7 +114,7 @@ export async function syncOutlook(
         ? { lastError: null }
         : { deltaLink, lastSyncAt: new Date(), lastSyncCount: imported, lastError: null },
     });
-    return { imported, skipped, duplicates: messages.length - fresh.length, remaining, total: fresh.length, items };
+    return { mailbox: account.email || '', imported, skipped, duplicates: messages.length - fresh.length, remaining, total: fresh.length, items };
   } catch (e) {
     await db.outlookAccount.update({
       where: { userId: user.id },

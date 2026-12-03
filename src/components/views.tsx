@@ -706,7 +706,7 @@ export function AvailabilityView({
         {canOperate(data.user) && av.length > 0 && <details className="issuer-cal-records">
           <summary>Recorded availability <span>{av.length} windows · view sources or remove</span></summary>
           <div className="issuer-cal-record-list">{[...av].sort((a, b) => a.start.localeCompare(b.start)).map(a => <div className="issuer-cal-record" key={a.id}>
-            <div><strong>{fmt(a.start, c.timezone, 'EEE, MMM d · h:mm a')} – {fmt(a.end, c.timezone, 'h:mm a')}</strong><small>{a.kind === 'Available' ? 'Approved availability' : a.kind}</small></div>
+            <div><strong>{fmt(a.start, c.timezone, 'MMM d · h:mm a')} – {fmt(a.end, c.timezone, 'h:mm a')}</strong><small>{a.kind === 'Available' ? 'Approved availability' : a.kind}</small></div>
             <div>{'sourceEmailId' in a && typeof a.sourceEmailId === 'string' && a.sourceEmailId && <button className="text-button" onClick={() => onEmail(String(a.sourceEmailId))}>Source email ↗</button>}
             <button className="text-button" aria-label={`Remove ${a.kind} ${fmt(a.start, c.timezone)}`} onClick={() => run('release', { id: a.id }, 'Window released; requests recalculated')}><X size={14} /> Remove</button></div>
           </div>)}</div>

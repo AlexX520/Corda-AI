@@ -94,7 +94,7 @@ export async function answerQuestion(question: string, s: AskSnapshot, deps: Ask
   const name = (list: { id: string; name: string }[], id: string) => list.find((x) => x.id === id)?.name || 'Unknown';
   const visible = (m: Meeting) => !s.visibleMeetingIds || s.visibleMeetingIds.has(m.id);
   const label = (m: Meeting) =>
-    `${name(s.issuers, m.issuerId)} × ${name(s.investors, m.investorId)} · ${formatInTimeZone(m.start, zone, 'EEE MMM d h:mm a')}`;
+    `${name(s.issuers, m.issuerId)} × ${name(s.investors, m.investorId)} · ${formatInTimeZone(m.start, zone, 'MMM d · h:mm a')}`;
   const bankersOf = (m: Meeting) => [...new Set([...m.bankerIds, ...s.coverage.filter((c) => c.meetingId === m.id).map((c) => c.bankerId)])];
   const cubeOf = (m: Meeting) => s.cubes.find((c) => c.id === s.rooms.find((x) => x.meetingId === m.id)?.cubeId);
   const roomOf = (m: Meeting) => cubeOf(m)?.name || m.location || '';
@@ -102,7 +102,7 @@ export async function answerQuestion(question: string, s: AskSnapshot, deps: Ask
   const named = namedContext(q, '', ctx);
   const day = dayIn(q, s.now, zone, conf);
   const dayOf = (d: Date) => formatInTimeZone(d, zone, 'yyyy-MM-dd');
-  const dayLabel = (d: string) => formatInTimeZone(new Date(`${d}T17:00:00Z`), 'UTC', 'EEEE MMM d');
+  const dayLabel = (d: string) => formatInTimeZone(new Date(`${d}T17:00:00Z`), 'UTC', 'MMM d');
   const desk = isDesk(s.user.role);
   // "my / mine / me / I": only the asker's meetings (covering banker, issuer owner, or covered client).
   const mineOnly = /\b(my|mine|me|i)\b/.test(lower);
@@ -177,7 +177,7 @@ export async function answerQuestion(question: string, s: AskSnapshot, deps: Ask
     const who = [...named.issuerIds.map((i) => name(s.issuers, i)), ...named.investorIds.map((i) => name(s.investors, i))].join(' / ') || 'the desk';
     return {
       pattern: 'emails',
-      answer: list.length ? [`${list.length} ${openOnly ? 'open ' : ''}email${list.length === 1 ? '' : 's'} about ${who}:`, ...list.slice(0, 10).map((e) => `${formatInTimeZone(e.receivedAt, zone, 'EEE h:mm a')} — ${e.subject} (${e.status.toLowerCase()})`)] : [`No ${openOnly ? 'open ' : ''}emails about ${who}.`],
+      answer: list.length ? [`${list.length} ${openOnly ? 'open ' : ''}email${list.length === 1 ? '' : 's'} about ${who}:`, ...list.slice(0, 10).map((e) => `${formatInTimeZone(e.receivedAt, zone, 'MMM d · h:mm a')} — ${e.subject} (${e.status.toLowerCase()})`)] : [`No ${openOnly ? 'open ' : ''}emails about ${who}.`],
       sources: list.slice(0, 10).map((e) => ({ kind: 'email' as const, id: e.id, label: e.subject })),
     };
   }
@@ -220,7 +220,7 @@ export async function answerQuestion(question: string, s: AskSnapshot, deps: Ask
     const rows = (await deps.history(meetings.map((m) => m.id))).filter((r) => /approv|confirm|moved|edited|cancel|protect/i.test(r.action));
     return {
       pattern: 'who',
-      answer: rows.length ? rows.slice(0, 8).map((r) => `${formatInTimeZone(new Date(r.createdAt), zone, 'EEE MMM d h:mm a')} — ${r.action} by ${r.actor}${r.note ? ` · why: “${r.note}”` : ''}`) : [`No approvals or changes are recorded for ${meetings.map(label).join('; ')}.`],
+      answer: rows.length ? rows.slice(0, 8).map((r) => `${formatInTimeZone(new Date(r.createdAt), zone, 'MMM d · h:mm a')} — ${r.action} by ${r.actor}${r.note ? ` · why: “${r.note}”` : ''}`) : [`No approvals or changes are recorded for ${meetings.map(label).join('; ')}.`],
       sources: [...meetings.map((m) => ({ kind: 'meeting' as const, id: m.id, label: label(m) })), ...rows.slice(0, 8).map((r) => ({ kind: 'history' as const, id: r.id, label: `${r.action} · ${r.actor}` }))],
     };
   }
@@ -288,7 +288,7 @@ export async function answerQuestion(question: string, s: AskSnapshot, deps: Ask
     const answer = meetings.map((m) => `${label(m)} — currently ${m.status.toLowerCase()}${roomOf(m) ? `, ${roomOf(m)}` : ''}.`);
     if (/\bmoved?|resched/.test(lower) && !moves.length) answer.push('No moves are recorded for this meeting.');
     for (const r of shown)
-      answer.push(`${formatInTimeZone(new Date(r.createdAt), zone, 'EEE MMM d h:mm a')} — ${r.action} by ${r.actor}${r.note ? ` (“${r.note}”)` : ''}.`);
+      answer.push(`${formatInTimeZone(new Date(r.createdAt), zone, 'MMM d · h:mm a')} — ${r.action} by ${r.actor}${r.note ? ` (“${r.note}”)` : ''}.`);
     return {
       pattern: 'history',
       answer,

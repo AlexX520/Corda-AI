@@ -125,7 +125,7 @@ async function label(rows: Awaited<ReturnType<typeof db.auditLog.findMany>>): Pr
     const m = meetings.find((x) => x.id === id);
     if (!m) return 'Meeting (removed)';
     const tz = conferences.find((c) => c.id === m.conferenceId)?.timezone || 'America/New_York';
-    return `${name(issuers, m.issuerId)} × ${name(investors, m.investorId)} · ${formatInTimeZone(m.start, tz, 'EEE MMM d h:mm a')}`;
+    return `${name(issuers, m.issuerId)} × ${name(investors, m.investorId)} · ${formatInTimeZone(m.start, tz, 'MMM d · h:mm a')}`;
   };
   const entity = (r: (typeof rows)[number]) => {
     switch (r.entityType) {

@@ -32,7 +32,7 @@ export function Badge({
     </span>
   );
 }
-export const fmt = (value: string, zone = 'America/New_York', pattern = 'EEE, MMM d · h:mm a') =>
+export const fmt = (value: string, zone = 'America/New_York', pattern = 'MMM d · h:mm a') =>
   formatInTimeZone(value, zone, pattern);
 export const names = (data: AppState) => ({
   issuer: (id: string | null) => data.issuers.find((i) => i.id === id)?.name || 'Unassociated',

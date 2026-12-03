@@ -240,7 +240,7 @@ export function EmailReview({
           {email.originalSender && <span> &lt;{email.originalSender}&gt;</span>}
           {forwardedBy && <span className="fwd-by"> · forwarded by {String(forwardedBy)}</span>}
           <small>
-            {email.subject} · {fmt(email.receivedAt, undefined, 'EEE MMM d, h:mm a')}
+            {email.subject} · {fmt(email.receivedAt, undefined, 'MMM d · h:mm a')}
           </small>
         </div>
         {!ignored && !email.suspicious && email.status !== 'Quarantined' && (

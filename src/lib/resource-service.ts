@@ -58,7 +58,7 @@ async function humanizer(tx: Tx | typeof db, conferenceId: string) {
   for (const m of meetings)
     label.set(
       m.id,
-      `${issuers.find((i) => i.id === m.issuerId)?.name} × ${investors.find((i) => i.id === m.investorId)?.name} at ${formatInTimeZone(m.start, conference.timezone, 'EEE h:mm a')}`,
+      `${issuers.find((i) => i.id === m.issuerId)?.name} × ${investors.find((i) => i.id === m.investorId)?.name} at ${formatInTimeZone(m.start, conference.timezone, 'MMM d · h:mm a')}`,
     );
   const ids = [...label.keys()].sort((a, b) => b.length - a.length);
   const re = ids.length ? new RegExp(`\\b(${ids.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`, 'g') : null;
